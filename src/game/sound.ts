@@ -4,9 +4,10 @@
 // box is a filter and a gain, the tremulant a slow wobble of the wind, the
 // hall a long generated reverb. Everything goes to the kit's output.
 import type { Kit } from '../platform/kit/types';
+import { createBed } from './bed';
 import { STOPS, VALVES, midiFreq } from './notes';
 
-export type Effect = 'stop-in' | 'stop-out' | 'valve' | 'step-stone' | 'step-key' | 'land' | 'blower' | 'chord' | 'piston' | 'latch' | 'barrel-arm' | 'barrel-pin' | 'barrel-stop';
+export type Effect = 'stop-in' | 'stop-out' | 'valve' | 'step-stone' | 'step-key' | 'land' | 'blower' | 'chord' | 'piston' | 'latch' | 'barrel-arm' | 'barrel-pin' | 'barrel-stop' | 'jump' | 'wake' | 'discover' | 'new-key';
 
 export interface OrganSound {
   /** Sound a key. accent 0 to 1 (a jump landing is loud). */
@@ -19,7 +20,10 @@ export interface OrganSound {
   /** 0 closed to 1 fully open. */
   setSwell(amount: number): void;
   effect(name: Effect): void;
-  update(dt: number): void;
+  /** wind: how much wind the bellows have left, 0 to 1 (the music bed thins as it runs out). */
+  update(dt: number, wind: number): void;
+  /** The note the player sounded last, which the music bed follows. */
+  focus(midi: number): void;
   /** A loud, bright moment for the visuals: 0 to 1. */
   readonly level: number;
 }
@@ -276,6 +280,33 @@ export function createOrganSound(kit: Kit): OrganSound {
     }
   };
 
+  // A short rising figure of two or three bell notes.
+  const chime = (midis: number[], gap: number, gain: number): void => {
+    const start = ctx.currentTime;
+    midis.forEach((m, i) => {
+      const now = start + i * gap;
+      const f = midiFreq(m);
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0, now);
+      g.gain.linearRampToValueAtTime(gain, now + 0.006);
+      g.gain.exponentialRampToValueAtTime(0.0004, now + 1.8);
+      g.connect(dry);
+      g.connect(reverb);
+      for (const [ratio, amp] of [[1, 1], [2.0, 0.25], [3.0, 0.08]]) {
+        const o = ctx.createOscillator();
+        o.frequency.value = f * ratio;
+        const a = ctx.createGain();
+        a.gain.value = amp;
+        o.connect(a).connect(g);
+        o.start(now);
+        o.stop(now + 1.9);
+      }
+    });
+  };
+
+  // ---- the music bed -------------------------------------------------------
+  const bed = createBed(ctx, dry, reverb);
+
   // ---- effects -------------------------------------------------------------
   const thump = (freq: number, drop: number, gain: number, length: number, noiseAmount: number, noiseFreq: number): void => {
     const now = ctx.currentTime;
@@ -338,6 +369,10 @@ export function createOrganSound(kit: Kit): OrganSound {
       case 'barrel-arm': thump(200, 0.8, 0.16, 0.12, 0.2, 2200); thump(200, 1.2, 0.12, 0.2, 0, 0); break;
       case 'barrel-pin': thump(160, 0.5, 0.2, 0.15, 0.25, 900); bell(); break;
       case 'barrel-stop': thump(110, 0.5, 0.22, 0.3, 0.2, 700); break;
+      case 'jump': hiss(0.35, 500, 1600, 0.035); break;
+      case 'wake': hiss(2.4, 120, 1100, 0.07); thump(36, 1.8, 0.22, 2.2, 0, 0); break;
+      case 'discover': chime([79, 84, 88], 0.16, 0.03); break;
+      case 'new-key': chime([91], 0, 0.012); break;
     }
   };
 
@@ -368,7 +403,8 @@ export function createOrganSound(kit: Kit): OrganSound {
     },
     setSwell(amount) { swell = amount; },
     effect,
-    update(dt) {
+    focus(midi) { bed.focus(midi); },
+    update(dt, wind) {
       const now = ctx.currentTime;
       swellFilter.frequency.setTargetAtTime(700 + 7500 * swell * swell, now, 0.08);
       swellGain.gain.setTargetAtTime(0.45 + 0.55 * swell, now, 0.08);
@@ -381,6 +417,8 @@ export function createOrganSound(kit: Kit): OrganSound {
       }
       const target = Math.min(1, sounding / 4) * (0.5 + swell * 0.5);
       level += (target - level) * Math.min(1, dt * 6);
+      bed.update(dt, level, wind);
+      rumbleGain.gain.setTargetAtTime(0.02 + 0.04 * wind, now, 0.5);
     },
     get level() { return level; },
   };

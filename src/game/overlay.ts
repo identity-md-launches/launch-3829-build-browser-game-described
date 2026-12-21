@@ -49,11 +49,26 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
   const ribbonH = room.shape === 'upright' ? 34 : 40;
   const ribbonTop = b - ribbonH;
 
-  if (showRibbon) {
+  // The ribbon shows only while it has music on it, fading out a few seconds after the last note ends.
+  let latest = -1e9;
+  for (const note of state.notes) latest = Math.max(latest, note.end < 0 ? state.now : note.end);
+  const ribbonAlpha = Math.max(0, Math.min(1, (SECONDS - (state.now - latest)) / 2));
+  if (showRibbon && ribbonAlpha > 0) {
     const x0 = cx - ribbonW / 2;
+    ctx.globalAlpha = ribbonAlpha;
     ctx.fillStyle = 'rgba(14, 10, 16, 0.35)';
     pill(ctx, x0, ribbonTop, ribbonW, ribbonH, 10);
     ctx.fill();
+    // Three faint stave lines, so the ribbon reads as music.
+    ctx.strokeStyle = 'rgba(245, 236, 218, 0.12)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = 1; i <= 3; i += 1) {
+      const y = Math.round(ribbonTop + (ribbonH * i) / 4) + 0.5;
+      ctx.moveTo(x0 + 10, y);
+      ctx.lineTo(x0 + ribbonW - 10, y);
+    }
+    ctx.stroke();
     ctx.save();
     pill(ctx, x0, ribbonTop, ribbonW, ribbonH, 10);
     ctx.clip();
@@ -71,6 +86,7 @@ export function drawOverlay(canvas: HTMLCanvasElement, layout: HudLayout, state:
       ctx.fill();
     }
     ctx.restore();
+    ctx.globalAlpha = 1;
   }
 
   if (state.prompt) {

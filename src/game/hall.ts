@@ -128,6 +128,13 @@ export function buildHall(kit: Kit, scene: THREE.Scene): Hall {
   sun.shadow.bias = -0.0006;
   sun.shadow.normalBias = 0.04;
   scene.add(sun, sun.target);
+  // Nothing big moves in the hall, so the shadow map is redrawn only every few
+  // frames (every second frame on high quality): the keys under the player still sink
+  // in shadow, at a fraction of the cost.
+  sun.shadow.autoUpdate = false;
+  sun.shadow.needsUpdate = true;
+  const shadowEvery = kit.quality === 'high' ? 2 : 3;
+  let frame = 0;
 
   const pipeLight = new THREE.PointLight(0xffd9a0, 30, 60, 1.6);
   pipeLight.position.set(0, 9, -6);
@@ -139,6 +146,8 @@ export function buildHall(kit: Kit, scene: THREE.Scene): Hall {
   return {
     pipeLight,
     update(time) {
+      frame += 1;
+      if (sun.castShadow && frame % shadowEvery === 0) sun.shadow.needsUpdate = true;
       beamMaterial.opacity = 0.18 + Math.sin(time * 0.21) * 0.04;
     },
   };

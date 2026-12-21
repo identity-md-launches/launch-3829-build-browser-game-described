@@ -13,7 +13,7 @@
 // This file is the rules of a recital. The hall is in hall.ts, the instrument
 // in organ.ts, its voice in sound.ts, the fixed facts in notes.ts.
 //
-// The game has no items: items.json is an empty list and nothing here asks kit.owns.
+// The game has no items: items.json is an empty list and nothing here asks what a player holds.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -121,6 +121,8 @@ function setup(kit: Kit): Game {
   let target: Interactable | null = null;
   let idleAngle = 0.6;
   let lastObjective = '';
+  /** How much wind the bellows have left, 0 to 1: always full in an open recital. */
+  let bellows = 1;
 
   // ---- where the floor is ----------------------------------------------------
   const ground = { h: 0, key: -1 };
@@ -208,6 +210,7 @@ function setup(kit: Kit): Game {
     const at = latched.indexOf(k);
     if (at >= 0) latched.splice(at, 1);
     sound.noteOn(k, midi, accent);
+    sound.focus(midi);
     barrel.noteOn(k, midi);
     closeBar(k);
     const bar: RibbonNote = { midi, start: time, end: -1 };
@@ -217,7 +220,7 @@ function setup(kit: Kit): Game {
     notesPlayed += 1;
     const voiced = tonalDrawn();
     if (voiced > 0) score += Math.round((4 + 16 * consonance) * (1 + 0.1 * voiced) * (0.8 + 0.4 * swell));
-    if (!keysFound.has(k)) { keysFound.add(k); score += 15; }
+    if (!keysFound.has(k)) { keysFound.add(k); score += 15; if (keysFound.size > 1) sound.effect('new-key'); }
     if (voiced === 0 && time - silentWarned > 12) {
       silentWarned = time;
       kit.hud.say('No stops are drawn, so the pipes are silent. Pull a knob on the pillars.', 4.5);
@@ -460,7 +463,7 @@ function setup(kit: Kit): Game {
     hall.update(clock);
     kit.renderer.getDrawingBufferSize(viewSize);
     motes.update(dt, viewSize.y, camera.fov, sound.level);
-    sound.update(dt);
+    sound.update(dt, bellows);
   };
   const viewSize = new THREE.Vector2();
 
@@ -550,6 +553,8 @@ function setup(kit: Kit): Game {
       silentWarned = -99;
       target = null;
       lastObjective = '';
+      bellows = 1;
+      sound.effect('wake');
       kit.hud.crosshair(true);
       kit.hud.meter('harmony', 'Harmony', 0);
       kit.hud.meter('swell', 'Swell', 0);
@@ -585,7 +590,12 @@ function setup(kit: Kit): Game {
       if (!blocked(player.x, nz)) player.z = nz; else vz = 0;
 
       let landing = 0;
-      if (grounded && input.pressed('jump')) { vy = JUMP; grounded = false; }
+      if (grounded && input.pressed('jump')) {
+        vy = JUMP;
+        grounded = false;
+        sound.effect('jump');
+        motes.puff(player.x, player.y + 0.1, player.z, 10, 1.4);
+      }
       vy -= GRAVITY * dt;
       player.y += vy * dt;
       const floor = groundAt(player.x, player.z).h;
@@ -663,11 +673,17 @@ function setup(kit: Kit): Game {
       const found = 0.4 * (keysFound.size / KEY_COUNT) + 0.2 * (stopsTried.size / STOPS.length) + 0.1 * (valvesTried.size / VALVES.length) + 0.1 * (pistonsTried.size / PISTONS.length) + 0.1 * (Math.min(1, barrel.phrases)) + 0.1 * (Math.min(5, chordsFound.length) / 5);
       progress = Math.max(progress, Math.min(1, length === 'timed' ? time / RECITAL_SECONDS : found));
       const wind = length === 'timed' ? Math.max(0, 1 - time / RECITAL_SECONDS) : 0.75 + 0.25 * sound.level;
+      bellows = length === 'timed' ? Math.min(1, 0.2 + wind * 1.6) : 1;
       animate(dt, wind);
 
       const hud = kit.hud;
       const objective = objectiveText();
-      if (objective !== lastObjective) { lastObjective = objective; hud.objective(objective); }
+      if (objective !== lastObjective) {
+        // Each new step of the tour of the organ is marked by a small rising chime and a lift of the light.
+        if (lastObjective !== '') { sound.effect('discover'); flash = Math.max(flash, 0.3); }
+        lastObjective = objective;
+        hud.objective(objective);
+      }
       hud.meter('harmony', 'Harmony', harmony);
       hud.meter('swell', 'Swell', (swell - 0.4) / 0.6);
       hud.counter('barrel', 'Barrel', barrelText());

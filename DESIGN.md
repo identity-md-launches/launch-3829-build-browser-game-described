@@ -24,6 +24,7 @@ drawn on `kit.hud.canvas`.
 | Prompt text | `#f5ecda` |
 | Prompt outline (2px) | The target's own colour: the stop, the valve, or `#d24b4b` for the blower lever |
 | Melody ribbon fill | `rgba(14, 10, 16, 0.35)` |
+| Ribbon stave lines (3, 1px) | `rgba(245, 236, 218, 0.12)` |
 | Ribbon notes | `hsla(hue, 75%, 66%, fade)`. The hue comes from the note's pitch class (`noteHue`, `src/game/notes.ts`), so every note keeps one colour across keys, pipes and ribbon. |
 
 ### Stop colours (`src/game/notes.ts`, `STOPS`)
@@ -66,7 +67,10 @@ The kit renders sizes from 12 to 15px plus one display size for the title (40px 
   pieces or under the safe-area insets.
 - **Prompt:** a full pill 34px tall with 16px of padding on each side, at most the room's width
   minus 8px. It sits 12px above the ribbon, or on the room's bottom edge when there is no ribbon.
-- **Ribbon:** at most 320px wide, 40px tall (34px on an upright phone), with a 10px radius. Notes
+- **Ribbon:** shown only while it has music on it. It fades in with the first note and fades out
+  over 2 seconds once the last note is 6 seconds old, so no empty box sits on screen before
+  anything is played. Three faint stave lines run across it.
+  At most 320px wide, 40px tall (34px on an upright phone), with a 10px radius. Notes
   are 6px bars with a 3px radius, covering the last 8 seconds and MIDI notes 44 to 82.
 
 ## Components
@@ -84,6 +88,8 @@ The kit renders sizes from 12 to 15px plus one display size for the title (40px 
 | Swell shutters | `organ.ts` | Nine oak louvres in a frame high above the facade. They open as Swell is held, with a warm glow behind them that follows loudness. |
 | Blower lever and reservoir | `organ.ts` | The lever ends the recital. The leather reservoir rises and falls with the wind. |
 | Prompt and ribbon | `overlay.ts` | Described above. |
+| Music bed | `bed.ts` | A slow pad of open chords (root, fifth, octave, ninth) of sine and triangle tones through a breathing low-pass into the reverb. A new chord every 9 to 14 s, built on the last note the player sounded (or wandering C, G, D, A, F when nothing has been played for 14 s). Soft glass notes over it every 5 to 11 s. It fades in over the title screen, steps back by up to 55% when the organ is loud, and thins as the wind runs out in a five-minute recital. |
+| Effects | `sound.ts` (`effect`) | Every event has a sound: key (pipe speech with a chiff), a newly found key (a faint high chime), footsteps on stone and on keys, jump (a rush of air), landing, stop drawn and pushed in, valve, toe piston, latch, barrel listening / pinned / stopped, new chord (bells), the next step of the objective (a rising three-note chime with a lift of the pipe light), the blower starting at the start of a run, and the blower winding down at the end. |
 | Kit HUD | `index.ts` | Objective (the next thing to try, in order: keys, stops, a valve, a toe piston, a chord with the latch, the barrel, then free play). Meters: Harmony (how sweet the sounding notes are together), Swell, plus Latch while the latch holds notes. Counters: Recital or Wind left, Chords, Resonance, and Barrel ("Listening", "Rec 0:07", "Turn 3") only while the barrel is in use. Notices for each discovery. |
 
 ## Responsive behaviour
@@ -98,6 +104,7 @@ The kit renders sizes from 12 to 15px plus one display size for the title (40px 
   says "X", and on a keyboard "E".
 - Title option labels are short words that can wrap ("Five notes", "All twelve", "Open",
   "Five minutes"), so nothing is cut off at 320 wide.
-- Quality settings: low turns off shadows, bloom and sunbeams and uses fewer motes. High uses
+- Quality settings: the sun's shadow map is redrawn every second frame on high and every third on
+  medium, since only the keys move. Low turns off shadows, bloom and sunbeams and uses fewer motes. High uses
   2048 shadow maps and MSAA. Reduced motion turns off head bob and landing dip and softens the
   chord flash.

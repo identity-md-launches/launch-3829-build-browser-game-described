@@ -82,7 +82,8 @@ toe pistons set into the floor just in front of the keys (Soft, Choir, Deep on t
 Reed, Full on the right) set a whole registration when you step on one. The pinned barrel beside
 the left pillar records a phrase: pull it, play, pull it again (or let it fill its 20 seconds),
 and it plays the phrase back round and round on the same pipes while you walk a second part over
-it. A Harmony meter shows how sweet everything sounding together is, and the light on the pipes
+it. Under everything a soft music bed of open chords drifts through the hall, each new chord
+built on the last note you played. A Harmony meter shows how sweet everything sounding together is, and the light on the pipes
 warms as it rises and cools when the notes grind. There is no
 goal except to make something that sounds good. A recital ends at the blower lever behind the
 start, or after five minutes when the title screen's Recital choice is "Five minutes". It has
@@ -107,6 +108,7 @@ IJKL, the right stick or by dragging. The actions are:
 | `barrel.ts` | The barrel's record and play-back rules |
 | `organ.ts` | The instrument |
 | `sound.ts` | Web Audio organ, reverb, drones and effects |
+| `bed.ts` | The music bed: a slow pad that follows the player's notes |
 | `notes.ts` | Keys, stops, valves and tunings |
 | `harmony.ts` | Chord names |
 | `overlay.ts`, `hudroom.ts` | HUD canvas |
@@ -139,6 +141,77 @@ of `dist/index.html`, and the title is set to `Walk-in Organ`:
 Copy the exact values from the committed `dist/index.html`. Both images are inline SVG data
 URIs, so no image file is added. Some link-preview crawlers do not render a data-URI
 `og:image`.
+
+## Validation (stage 3: finish)
+
+Stage 3 finished the sound, the overlay and the frame cost:
+
+- **Music bed** (`src/game/bed.ts`, started from `src/game/sound.ts:308`): a slow pad of open
+  chords (root, fifth, octave, ninth) under the whole game, title screen included. Each new chord
+  is built on the last note the player sounded (`src/game/index.ts:213`), so the bed agrees with
+  what is played. It steps back when the organ is loud and thins as the wind runs out in a
+  five-minute recital (`bellows`, `src/game/index.ts:676`). Soft glass notes ring over it now
+  and then. The blower rumble also follows the wind.
+- **An effect on every event.** New sounds for the jump (a rush of air and a puff of dust,
+  `src/game/index.ts:596`), the start of a run (the blower winding up, `:557`), each new step of
+  the objective (a rising chime and a lift of the pipe light, `:683`) and each newly found key (a
+  faint chime, `:223`). The existing ones still apply: pipe speech, footsteps, landing, stops,
+  valves, pistons, latch, barrel, chords and the blower winding down at the end.
+- **Overlay:** before anything was played, the melody ribbon was an empty grey box in the lower
+  middle of the view, which read as a placeholder. It now fades in with the first note and fades
+  out once the music in it is old. It also has three faint stave lines (`src/game/overlay.ts:55-70`).
+- **Frame cost:** the sun's shadow map was redrawn every frame although only the keys move. It
+  is now redrawn every second frame on high and every third on medium (`src/game/hall.ts:134-150`).
+  The kit reports 253 draw calls and about 42k triangles for the opening view, and 173 to 256
+  across the phone views.
+
+Commands run on the final source, and what they gave:
+
+- `npm ci`: installed from the lockfile.
+- `npx tsc --noEmit -p .`: no errors.
+- `npm run build`: "source check: src/game is clean (14 files)", then Vite built `dist/`
+  (`index.html`, one 10.6 kB CSS file and one 810 kB JS file, 223 kB gzipped). Total `dist/`
+  is 816 KB. The share tags were then copied back into `dist/index.html` from the stage 2
+  export (title, description, og:title, og:description, og:image, og:type, favicon).
+- Browser (Playwright 1.56, headless Chromium on SwiftShader with 2 CPU cores, against `dist/`
+  served by request interception, so nothing outside the export was loaded):
+  - **1280x720, keyboard, default (high) quality.** Title, then Play. The objective, the Harmony
+    and Swell meters and the Recital, Chords and Resonance counters all sit in their corners, and
+    nothing the game draws overlaps them. The software renderer drew only a few frames a second
+    at this size, so the walk onto the keys did not arrive within 4 minutes.
+  - **390x844 and 844x390, touch (mobile emulation).** Tap Play. The objective, pause button,
+    meters, counters, the greeting and the five touch buttons (Swell, Latch, Jump, Run, Pull)
+    are all inside the screen and do not overlap. No page errors.
+  - **480x270, keyboard.** Play, walk onto the keys (a note sounds, audio peak 0.062), press
+    G (Latch on), jump (the landing strikes the key again: 2 notes played). No page errors.
+  - **300x400, touch.** Play, then the touch stick moves the player (it walked back towards the
+    blower lever). The run's start registered sound (audio peak 0.006 at 0.15 s, the blower and
+    the bed). The scripted turn towards the lever did not finish in the 7.5 minutes available.
+  - **Not verified in a browser this stage:** reaching the end screen (stage 1 did, by keyboard,
+    and the end path changed only by its sound), and frame rate on real GPU hardware. The kit
+    measured about 50 frames a second at 480x270 and 16 to 21 at the phone sizes in software
+    rendering, which says little about a laptop's GPU. Audio was not listened to (the headless
+    browser has no audio device). The kit's analyser reported non-zero output.
+- Design probe: `taste.mjs --out test/scratch/taste` ran on the final export and failed its first
+  check (`render`: "page.screenshot: Timeout 30000ms exceeded") under the software renderer, as
+  in stage 2. **So no probe checks were measured in this stage.** The title screen it measures is
+  kit-owned, and this stage did not change the words the game gives it. The stage 1 result
+  (14 of 16 pass, the two failures in the protected `shell.css`) is below.
+
+### Better Interface review (stage 3)
+
+| Domain | Coverage | Findings and fixes |
+| --- | --- | --- |
+| Accessibility | Checked without a browser (partly) | Every new effect has a visual partner: the objective chime comes with the objective text changing and a light lift, the jump with dust. The new light lift goes through `flash`, which is softened under reduced motion (`index.ts`, `animate`). Sound is never the only signal. Not performed: screen reader, real device. |
+| Layout | Checked in screenshots | 1280x720, 390x844 and 844x390: nothing overlaps the kit's pieces and nothing is cut off. The overlay still lays out only from `kit.hud.layout()` (`hudroom.ts`). |
+| Writing | Checked | No new words on screen this stage. The title, tagline and briefing were reread: the briefing says what the place is, how it plays and that there is nothing to win. |
+| Typography | Checked | No new sizes or faces. |
+| Colors | Checked (partly) | The stave lines are 12% parchment, so they are decoration, not text. Text contrast on the WebGL view was not measured. |
+| UI | Checked | Finding: an empty ribbon box was shown before any music (`overlay.ts:55`). It is now hidden until there is music, and fades in and out. Finding: no answer to a jump, to the start of a run or to finishing a step of the tour (`index.ts:557,596,683`). Each has one now. |
+
+Remaining limitations: frame rate on a mid-range laptop GPU was not measured here. The cost
+was lowered (shadow throttling, with bloom at half resolution and the kit's own resolution
+scaling as before), and draw calls stay near 250.
 
 ## Validation (stage 2)
 
