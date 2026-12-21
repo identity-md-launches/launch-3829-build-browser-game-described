@@ -6,7 +6,7 @@
 import type { Kit } from '../platform/kit/types';
 import { STOPS, VALVES, midiFreq } from './notes';
 
-export type Effect = 'stop-in' | 'stop-out' | 'valve' | 'step-stone' | 'step-key' | 'land' | 'blower' | 'chord';
+export type Effect = 'stop-in' | 'stop-out' | 'valve' | 'step-stone' | 'step-key' | 'land' | 'blower' | 'chord' | 'piston' | 'latch' | 'barrel-arm' | 'barrel-pin' | 'barrel-stop';
 
 export interface OrganSound {
   /** Sound a key. accent 0 to 1 (a jump landing is loud). */
@@ -333,6 +333,11 @@ export function createOrganSound(kit: Kit): OrganSound {
       case 'land': thump(70, 0.5, 0.35, 0.3, 0.12, 500); break;
       case 'blower': hiss(3.5, 1400, 120, 0.12); thump(50, 0.5, 0.3, 2.5, 0, 0); break;
       case 'chord': bell(); break;
+      case 'piston': thump(260, 0.4, 0.22, 0.07, 0.18, 3400); thump(150, 0.6, 0.16, 0.14, 0.1, 1600); hiss(0.4, 2600, 900, 0.05); break;
+      case 'latch': thump(320, 0.6, 0.14, 0.06, 0.12, 4200); break;
+      case 'barrel-arm': thump(200, 0.8, 0.16, 0.12, 0.2, 2200); thump(200, 1.2, 0.12, 0.2, 0, 0); break;
+      case 'barrel-pin': thump(160, 0.5, 0.2, 0.15, 0.25, 900); bell(); break;
+      case 'barrel-stop': thump(110, 0.5, 0.22, 0.3, 0.2, 700); break;
     }
   };
 

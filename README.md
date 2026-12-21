@@ -77,7 +77,13 @@ The game in `src/game` is **Walk-in Organ**: a pipe organ the size of a cathedra
 around inside. The floor in front of the pipes is the pedalboard. Stand on a key and its pipe
 sounds until you step off. The knobs on the two pillars are stops that change the voice. The
 three wheels under the facade open drones. Holding Swell opens the swell box, and Latch keeps
-notes sounding after you step off, so you can build chords by walking across keys. There is no
+notes sounding after you step off, so you can build chords by walking across keys. Six brass
+toe pistons set into the floor just in front of the keys (Soft, Choir, Deep on the left; Bright,
+Reed, Full on the right) set a whole registration when you step on one. The pinned barrel beside
+the left pillar records a phrase: pull it, play, pull it again (or let it fill its 20 seconds),
+and it plays the phrase back round and round on the same pipes while you walk a second part over
+it. A Harmony meter shows how sweet everything sounding together is, and the light on the pipes
+warms as it rises and cools when the notes grind. There is no
 goal except to make something that sounds good. A recital ends at the blower lever behind the
 start, or after five minutes when the title screen's Recital choice is "Five minutes". It has
 no items: `src/game/items.json` is still `{ "items": [] }`.
@@ -91,12 +97,14 @@ IJKL, the right stick or by dragging. The actions are:
 | secondary | Latch | Right mouse button or G | Left trigger |
 | jump | Jump (re-strikes a key on landing) | Space | A |
 | dash | Run | Shift | B |
-| use | Pull (stops, valves, lever) | E | X |
+| use | Pull (stops, valves, barrel, lever) | E | X |
 
 | File | Contents |
 | --- | --- |
 | `index.ts` | Rules of a recital |
 | `hall.ts` | The cathedral |
+| `console.ts` | Toe pistons and the pinned barrel (drawing) |
+| `barrel.ts` | The barrel's record and play-back rules |
 | `organ.ts` | The instrument |
 | `sound.ts` | Web Audio organ, reverb, drones and effects |
 | `notes.ts` | Keys, stops, valves and tunings |
@@ -131,6 +139,78 @@ of `dist/index.html`, and the title is set to `Walk-in Organ`:
 Copy the exact values from the committed `dist/index.html`. Both images are inline SVG data
 URIs, so no image file is added. Some link-preview crawlers do not render a data-URI
 `og:image`.
+
+## Validation (stage 2)
+
+Stage 2 added the toe pistons, the pinned barrel, the Harmony meter (with the pipe light that
+follows it), the swell shutters, a light ripple and click for the latch, and two new steps in
+the objective chain (a toe piston, then the barrel). The run's shape is unchanged: an open
+recital that ends at the blower lever, or a five-minute one, then the kit's end screen with
+Play again. Every reset is in `start()`, so a new run begins clean.
+
+Commands run on the final source, and what they gave:
+
+- `npm ci`: 76 packages installed from the lockfile.
+- `npx tsc --noEmit -p .`: no errors.
+- `npm run check`: "source check: src/game is clean (13 files)".
+- `npm run build`: the check, then Vite built `dist/` (`index.html`, one CSS file and one JS
+  file of about 810 kB, 223 kB gzipped). The share tags listed above were then copied into
+  `dist/index.html` from the stage 1 export, with the description updated for the new fittings.
+- Logic tests (scratch, bundled with esbuild and run in Node; not delivered): 21 checks.
+  20 passed on the first run. The 21st, "a fifth is sweet", failed because `harmonyOf` scored a
+  pair by the order the notes came in (a fourth counts 0.85, a fifth 0.95). It now always
+  measures upward from the lower note, and all 21 pass. They cover the barrel's states (empty,
+  listening, recording on the first note, pinning, playing, clearing), loop length, every pin
+  fitting inside its turn, notes starting and stopping in step over five turns, pinning itself
+  when 20 seconds are full, a held note being closed, "nothing played" returning to empty, the
+  harmony of one note, a fifth and a second, and every toe piston naming valid stops with at
+  least one that speaks.
+- Browser (Playwright 1.49, headless Chromium with SwiftShader, against `dist/` served inside the
+  same command): the export loads with no failed requests. Play starts a run, and the HUD shows
+  the objective "Walk forward onto the keys: each one is a note", the meters Harmony and Swell,
+  and the counters Recital, Chords and Resonance. `window.__gameState()` reports the new stats
+  (pistonsTried, barrelPhrases, barrelPins, harmony).
+  **Limitation:** on this machine the software renderer drew well under one frame a second
+  during play (the game clock reached 0:01 in about half a minute). So the scripted walks to the
+  barrel, over a toe piston, across the keys and back to the blower lever did not arrive in the
+  time available. Barrel, piston and end-of-recital behaviour in a browser is **not verified in
+  this stage**. The rules behind them are covered by the logic tests above, and the stage 1
+  browser runs of the keys, stops, valves, latch and blower lever still apply to code this stage
+  did not change.
+- Design probe: `taste.mjs --out test/scratch/taste` ran on the final export. Its first check
+  (`render`) failed because the page screenshot timed out after 30 s under the same software
+  renderer, so **no probe checks were measured in this stage**. The title screen, which the
+  probe measures, is kit-owned and changed only in its briefing text. The stage 1 result is below.
+
+### Better Interface review (stage 2)
+
+Applied while building, to what this stage added:
+
+- **Accessibility:** every new event is said in words through `hud.say` as well as shown in
+  light: each piston's registration, the barrel listening, pinned (with its note count and
+  length) and stopped. The piston, latch and pin flashes go through the existing `flash` value,
+  which fades faster and draws at 40% under reduced motion. The latch's ripple along the keys
+  is a short glow on the keys themselves, not a screen flash. Not performed: screen reader, zoom, a real device.
+- **Layout:** the new Barrel counter shows only while the barrel is in use (`index.ts`,
+  `barrelText`), so an upright phone carries three counters most of the time. No new overlay
+  drawing was added, so `hudRoom`/`keepClear` still place everything.
+- **Writing:** prompts start with a verb ("Pull: pin the phrase and play it back"). The objective
+  names where the next thing is ("by the left pillar", "in front of the keys"). Floor plaques
+  name each piston in one word.
+- **Typography:** no new sizes or faces in the overlay. Piston and barrel plaques reuse the
+  in-world serif plaque (`textures.ts`, `plaque`).
+- **Colors:** the barrel uses a warm red `#ff8a70` for its prompt outline and plaque. Each piston
+  reuses its stops' family colour. The harmony light runs from `#8f9cff` (grinding) to `#ffd9a0`
+  (sweet), and the meter's number says the same in words.
+- **UI:** each action gets an answer in motion and light. Pistons sink and glow. The barrel's
+  lamp pulses red while it listens, burns gold while it plays, and the drum turns once per
+  phrase with its pins lighting as they sound. The keys the barrel plays sink and glow by
+  themselves. The swell shutters open with Swell.
+
+Findings fixed in this stage: `src/game/notes.ts` (`harmonyOf`) depended on the order of its
+notes, which is fixed. A first draft placed the barrel's pins on the drum at made-up positions;
+`src/game/console.ts` now places each pin by when it sounds and how high it is. Remaining
+limitation: none of the stage 2 visuals were seen in a rendered frame.
 
 ## Validation (stage 1)
 

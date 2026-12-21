@@ -5,6 +5,10 @@
 // swell is held, and the latch keeps notes sounding after you walk on, so
 // chords can be built by walking. There is no goal but to make something that
 // sounds good; a recital ends at the blower lever (or after five minutes).
+// Toe pistons in the floor set a whole registration when stepped on, and the
+// pinned barrel by the left pillar records a phrase and plays it back round
+// and round, so the player can walk a second part over it. A harmony meter
+// says how sweet whatever is sounding is, and the pipe light warms with it.
 //
 // This file is the rules of a recital. The hall is in hall.ts, the instrument
 // in organ.ts, its voice in sound.ts, the fixed facts in notes.ts.
@@ -16,10 +20,12 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type { Game, GameDefinition, InputState, Kit, RunOptions } from '../platform/kit/types';
+import { Barrel } from './barrel';
+import { buildConsole, PIN_SLOTS } from './console';
 import { buildHall, HALL } from './hall';
 import { chordName } from './harmony';
 import { Motes } from './motes';
-import { BLACK_TOP, BOARD_BACK, BOARD_FRONT, BOARD_LEFT, KEYS, KEY_COUNT, KEY_TRAVEL, STOPS, VALVES, WHITE_TOP, WHITE_W, agreement, keyMidi, type Tuning } from './notes';
+import { BARREL_SECONDS, BLACK_TOP, BOARD_BACK, BOARD_FRONT, BOARD_LEFT, KEYS, KEY_COUNT, KEY_TRAVEL, PISTONS, PISTON_R, PISTON_Z, STOPS, VALVES, WHITE_TOP, WHITE_W, agreement, harmonyOf, keyMidi, type Tuning } from './notes';
 import { buildOrgan, type Interactable } from './organ';
 import { clearOverlay, drawOverlay, type RibbonNote } from './overlay';
 import { createOrganSound } from './sound';
@@ -46,6 +52,9 @@ function setup(kit: Kit): Game {
 
   const hall = buildHall(kit, scene);
   const organ = buildOrgan(kit, scene);
+  const desk = buildConsole(kit, scene);
+  const obstacles = organ.obstacles.concat(desk.obstacles);
+  const interactables = organ.interactables.concat(desk.interactables);
   const motes = new Motes(kit.quality === 'low' ? 400 : kit.quality === 'medium' ? 900 : 1500, glow(kit));
   scene.add(motes.points);
   const sound = createOrganSound(kit);
@@ -69,6 +78,24 @@ function setup(kit: Kit): Game {
   const valvesTried = new Set<number>();
   const chordsFound: string[] = [];
   let lastChord = '';
+  const pistonDepth: number[] = PISTONS.map(() => 0);
+  const pistonGlow: number[] = PISTONS.map(() => 0);
+  const pistonsTried = new Set<number>();
+  let currentPiston = -1;
+  const barrel = new Barrel();
+  /** Per pin of the barrel: its glow, where it sits on the drum, and its ribbon bar while it sounds. */
+  const pinGlow: number[] = [];
+  const pinTurn: number[] = [];
+  const pinLane: number[] = [];
+  const pinBars = new Map<number, RibbonNote>();
+  /** Per key: how many barrel pins are sounding it now. */
+  const barrelKeys: number[] = KEYS.map(() => 0);
+  let barrelBefore = barrel.state;
+  let harmony = 0;
+  let sweetest = 0;
+  let sweetestNotes = 0;
+  const warm = new THREE.Color(0xffd9a0);
+  const cool = new THREE.Color(0x8f9cff);
 
   const player = new THREE.Vector3();
   let vx = 0;
@@ -120,7 +147,7 @@ function setup(kit: Kit): Game {
 
   const blocked = (x: number, z: number): boolean => {
     if (x < HALL.left || x > HALL.right || z < HALL.back || z > HALL.front) return true;
-    for (const o of organ.obstacles) {
+    for (const o of obstacles) {
       if (x > o.minX - RADIUS && x < o.maxX + RADIUS && z > o.minZ - RADIUS && z < o.maxZ + RADIUS) return true;
     }
     return groundAt(x, z).h > player.y + STEP;
@@ -135,6 +162,7 @@ function setup(kit: Kit): Game {
   const soundingMidis = (): number[] => {
     const list = droneMidis();
     sounding.forEach((_, k) => list.push(pitches[k]));
+    barrel.pins.forEach((pin, i) => { if (barrel.playing(i)) list.push(pin.midi); });
     return list;
   };
   const tonalDrawn = (): number => STOPS.filter((s, i) => s.tonal && stopOn[i]).length;
@@ -146,6 +174,7 @@ function setup(kit: Kit): Game {
 
   const release = (k: number): void => {
     sound.noteOff(k);
+    barrel.noteOff(k);
     closeBar(k);
     sounding.delete(k);
     const at = latched.indexOf(k);
@@ -179,6 +208,7 @@ function setup(kit: Kit): Game {
     const at = latched.indexOf(k);
     if (at >= 0) latched.splice(at, 1);
     sound.noteOn(k, midi, accent);
+    barrel.noteOn(k, midi);
     closeBar(k);
     const bar: RibbonNote = { midi, start: time, end: -1 };
     ribbon.push(bar);
@@ -206,6 +236,10 @@ function setup(kit: Kit): Game {
   const setLatch = (on: boolean): void => {
     latch = on;
     if (!on) for (const k of latched.slice()) release(k);
+    sound.effect('latch');
+    // A ripple of light along the keys says the latch moved.
+    for (let k = 0; k < KEY_COUNT; k += 1) keyGlow[k] = Math.max(keyGlow[k], (on ? 0.9 : 0.4) * (1 - Math.abs(k - (currentKey >= 0 ? currentKey : 12)) / 26));
+    flash = Math.max(flash, 0.25);
     kit.hud.say(on ? 'Latch on: every note holds after you step off. Walk across keys to build a chord.' : 'Latch off: held notes let go.', 3.5);
   };
 
@@ -230,11 +264,109 @@ function setup(kit: Kit): Game {
     checkChord();
   };
 
+  const applyPiston = (p: number): void => {
+    const piston = PISTONS[p];
+    STOPS.forEach((_, i) => {
+      const want = piston.stops.indexOf(i) >= 0;
+      if (want === stopOn[i]) return;
+      stopOn[i] = want;
+      sound.setStop(i, want);
+      if (want && !stopsTried.has(i)) { stopsTried.add(i); score += 40; }
+    });
+    if (!pistonsTried.has(p)) { pistonsTried.add(p); score += 30; }
+    pistonGlow[p] = 1;
+    flash = Math.max(flash, 0.45);
+    sound.effect('piston');
+    motes.puff(piston.x, 0.2, PISTON_Z, 18, 2);
+    kit.hud.say(piston.hint, 3.5);
+  };
+
+  // ---- the barrel ----------------------------------------------------------
+  const silencePin = (i: number): void => {
+    sound.noteOff(200 + i);
+    const bar = pinBars.get(i);
+    if (bar && bar.end < 0) bar.end = time;
+    pinBars.delete(i);
+    const pin = barrel.pins[i];
+    if (pin) barrelKeys[pin.key] = Math.max(0, barrelKeys[pin.key] - 1);
+  };
+  const stopBarrel = (): void => {
+    for (const i of barrel.clear()) silencePin(i);
+    pinBars.forEach((_, i) => silencePin(i));
+    for (let k = 0; k < KEY_COUNT; k += 1) barrelKeys[k] = 0;
+    pinGlow.length = 0;
+    pinTurn.length = 0;
+    pinLane.length = 0;
+  };
+  const pinnedMessage = (): string => `Pinned: ${barrel.pins.length} note${barrel.pins.length === 1 ? '' : 's'} over ${barrel.loop.toFixed(1)} s. It repeats until you pull it again. Play over it.`;
+  const onPinned = (): void => {
+    score += 60;
+    flash = Math.max(flash, 0.6);
+    sound.effect('barrel-pin');
+    kit.hud.say(pinnedMessage(), 5);
+  };
+  const useBarrel = (): void => {
+    if (barrel.state === 'empty') {
+      barrel.arm();
+      sound.effect('barrel-arm');
+      kit.hud.say(`The barrel is listening. Play a phrase on the keys, then pull it again to pin it (up to ${BARREL_SECONDS} s).`, 5);
+    } else if (barrel.state === 'armed') {
+      barrel.clear();
+      sound.effect('barrel-stop');
+      kit.hud.say('The barrel stops listening before it heard a note.', 3);
+    } else if (barrel.state === 'recording') {
+      if (barrel.pin()) onPinned();
+      else kit.hud.say('Nothing was played, so nothing was pinned.', 3);
+    } else {
+      stopBarrel();
+      sound.effect('barrel-stop');
+      kit.hud.say('The barrel stops and lets its phrase go. Pull it again to record another.', 3.5);
+    }
+    barrelBefore = barrel.state;
+  };
+  const turnBarrel = (dt: number): void => {
+    const step = barrel.update(dt);
+    if (barrelBefore === 'recording' && barrel.state === 'playing') onPinned();
+    barrelBefore = barrel.state;
+    let changed = false;
+    for (const i of step.off) { silencePin(i); changed = true; }
+    for (const i of step.on) {
+      const pin = barrel.pins[i];
+      sound.noteOn(200 + i, pin.midi, 0.12);
+      const bar: RibbonNote = { midi: pin.midi, start: time, end: -1 };
+      ribbon.push(bar);
+      if (ribbon.length > 80) ribbon.shift();
+      pinBars.set(i, bar);
+      barrelKeys[pin.key] += 1;
+      changed = true;
+    }
+    if (changed) checkChord();
+    const span = barrel.state === 'playing' ? barrel.loop : BARREL_SECONDS;
+    const count = Math.min(PIN_SLOTS, barrel.pins.length);
+    pinGlow.length = count;
+    pinTurn.length = count;
+    pinLane.length = count;
+    for (let i = 0; i < count; i += 1) {
+      const pin = barrel.pins[i];
+      const on = barrel.playing(i) || (barrel.state === 'recording' && pin.len < 0) ? 1 : 0;
+      pinGlow[i] = (pinGlow[i] || 0) + (on - (pinGlow[i] || 0)) * Math.min(1, dt * (on ? 20 : 4));
+      pinTurn[i] = pin.at / span;
+      pinLane[i] = Math.max(0, Math.min(1, (pin.midi - 46) / 32));
+    }
+  };
+  const barrelText = (): string | null => {
+    if (barrel.state === 'armed') return 'Listening';
+    if (barrel.state === 'recording') return `Rec ${clockText(barrel.phase)}`;
+    if (barrel.state === 'playing') return `Turn ${barrel.turns + 1}`;
+    return null;
+  };
+
   const clockText = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
 
   const finish = (byTime: boolean): void => {
     if (over) return;
     over = true;
+    stopBarrel();
     sound.allOff();
     VALVES.forEach((_, i) => sound.setValve(i, false));
     sound.effect('blower');
@@ -252,11 +384,11 @@ function setup(kit: Kit): Game {
         : `You walked ${notesPlayed} notes into the stone. Try the latch next time and build a chord.`,
       results: [
         { label: 'Recital length', value: clockText(time) },
-        { label: 'Notes played', value: String(notesPlayed) },
-        { label: 'Keys found', value: `${keysFound.size} of ${KEY_COUNT}` },
+        { label: 'Notes played', value: `${notesPlayed} on ${keysFound.size} of ${KEY_COUNT} keys` },
         { label: 'Chords found', value: String(chords) },
-        { label: 'Stops tried', value: `${stopsTried.size} of ${STOPS.length}` },
-        { label: 'Drones opened', value: `${valvesTried.size} of ${VALVES.length}` },
+        { label: 'Stops and drones tried', value: `${stopsTried.size} of ${STOPS.length}, ${valvesTried.size} of ${VALVES.length}` },
+        { label: 'Barrel phrases', value: String(barrel.phrases) },
+        { label: 'Sweetest moment', value: sweetestNotes > 0 ? `${Math.round(sweetest * 100)}% on ${sweetestNotes} notes` : 'Under three notes' },
       ],
     });
   };
@@ -270,7 +402,7 @@ function setup(kit: Kit): Game {
     eye.copy(camera.position);
     let best: Interactable | null = null;
     let bestScore = Infinity;
-    for (const it of organ.interactables) {
+    for (const it of interactables) {
       toTarget.copy(it.at).sub(eye);
       const d = toTarget.length();
       if (d > it.reach) continue;
@@ -295,22 +427,36 @@ function setup(kit: Kit): Game {
       const v = VALVES[it.index];
       return { text: `${w}: ${valveOn[it.index] ? 'close' : 'open'} the ${v.call}`, color: v.color };
     }
+    if (it.kind === 'barrel') {
+      const text = barrel.state === 'empty' ? 'start the barrel listening'
+        : barrel.state === 'armed' ? 'stop the barrel listening'
+          : barrel.state === 'recording' ? 'pin the phrase and play it back'
+            : 'stop the barrel and clear it';
+      return { text: `${w}: ${text}`, color: '#ff8a70' };
+    }
     return { text: `${w}: rest the bellows and end the recital`, color: '#d24b4b' };
   };
 
   // ---- the look of everything, every frame -----------------------------------
   const animate = (dt: number, wind: number): void => {
     for (let k = 0; k < KEY_COUNT; k += 1) {
-      const pressed = k === currentKey ? 1 : 0;
-      const on = sounding.has(k) ? (pressed ? 1 : 0.55) : 0;
+      const ghost = barrelKeys[k] > 0;
+      const pressed = k === currentKey ? 1 : ghost ? 0.5 : 0;
+      const on = sounding.has(k) ? (k === currentKey ? 1 : 0.55) : ghost ? 0.75 : 0;
       keyGlow[k] += (on - keyGlow[k]) * Math.min(1, dt * (on > keyGlow[k] ? 18 : 3));
       keyDepth[k] += (pressed - keyDepth[k]) * Math.min(1, dt * 14);
     }
+    for (let i = 0; i < PISTONS.length; i += 1) {
+      pistonDepth[i] += ((i === currentPiston ? 1 : 0) - pistonDepth[i]) * Math.min(1, dt * 16);
+      pistonGlow[i] = Math.max(i === currentPiston ? 0.5 : 0, pistonGlow[i] - dt * 0.8);
+    }
+    desk.update(dt, { time: clock, pistonDepth, pistonGlow, barrel: barrel.state, barrelTurn: barrel.state === 'playing' ? barrel.phase / barrel.loop : 0, pinGlow, pinTurn, pinLane }, target);
     for (let i = 0; i < STOPS.length; i += 1) stopDraw[i] += ((stopOn[i] ? 1 : 0) - stopDraw[i]) * Math.min(1, dt * 9);
     for (let i = 0; i < VALVES.length; i += 1) valveOpen[i] += ((valveOn[i] ? 1 : 0) - valveOpen[i]) * Math.min(1, dt * 2.5);
     flash = Math.max(0, flash - dt * (kit.reducedMotion ? 3 : 1.2));
     organ.update(dt, { time: clock, keyGlow, keyDepth, keyMidi: pitches, stopDraw, valveOpen, level: sound.level, swell, flash: kit.reducedMotion ? flash * 0.4 : flash, wind }, target);
     hall.pipeLight.intensity = 10 + sound.level * 16 * (0.6 + swell * 0.6) + flash * 10;
+    hall.pipeLight.color.copy(cool).lerp(warm, Math.max(0, Math.min(1, 0.35 + harmony * 0.65 * Math.min(1, sound.level * 2 + 0.3))));
     hall.update(clock);
     kit.renderer.getDrawingBufferSize(viewSize);
     motes.update(dt, viewSize.y, camera.fov, sound.level);
@@ -347,7 +493,13 @@ function setup(kit: Kit): Game {
     if (notesPlayed === 0) return 'Walk forward onto the keys: each one is a note';
     if (stopsTried.size < 2) return 'Pull the knobs on the two pillars to change the voice';
     if (valvesTried.size === 0) return 'Open a wind valve under the pipes for a drone';
+    if (pistonsTried.size === 0) return 'Step on a brass toe piston in front of the keys';
     if (chordsFound.length === 0) return 'Hold the latch and walk across keys to build a chord';
+    if (barrel.phrases === 0) {
+      if (barrel.state === 'armed') return 'The barrel is listening: play a phrase on the keys';
+      if (barrel.state === 'recording') return 'Pull the barrel again to pin your phrase';
+      return 'Pull the barrel by the left pillar and play a phrase into it';
+    }
     return length === 'timed' ? 'Play until the bellows run dry' : 'Play anything. Rest the bellows at the back to finish';
   };
 
@@ -371,6 +523,15 @@ function setup(kit: Kit): Game {
       valvesTried.clear();
       chordsFound.length = 0;
       lastChord = '';
+      stopBarrel();
+      barrel.reset();
+      barrelBefore = barrel.state;
+      for (let i = 0; i < PISTONS.length; i += 1) { pistonDepth[i] = 0; pistonGlow[i] = 0; }
+      pistonsTried.clear();
+      currentPiston = -1;
+      harmony = 0;
+      sweetest = 0;
+      sweetestNotes = 0;
       player.copy(START);
       vx = 0; vz = 0; vy = 0;
       grounded = true;
@@ -390,7 +551,9 @@ function setup(kit: Kit): Game {
       target = null;
       lastObjective = '';
       kit.hud.crosshair(true);
-      kit.hud.meter('swell', 'Swell', swell);
+      kit.hud.meter('harmony', 'Harmony', 0);
+      kit.hud.meter('swell', 'Swell', 0);
+      kit.hud.counter('barrel', 'Barrel', null);
       kit.hud.counter('time', length === 'timed' ? 'Wind left' : 'Recital', length === 'timed' ? clockText(RECITAL_SECONDS) : '0:00');
       kit.hud.counter('chords', 'Chords', '0');
       kit.hud.counter('score', 'Resonance', '0');
@@ -459,6 +622,18 @@ function setup(kit: Kit): Game {
         pressKey(under, landing);
       }
 
+      // The toe piston underfoot.
+      let onPiston = -1;
+      if (grounded && player.y < 0.3) {
+        for (let i = 0; i < PISTONS.length; i += 1) {
+          if (Math.hypot(player.x - PISTONS[i].x, player.z - PISTON_Z) < PISTON_R + 0.2) onPiston = i;
+        }
+      }
+      if (onPiston !== currentPiston) {
+        if (onPiston >= 0) applyPiston(onPiston);
+        currentPiston = onPiston;
+      }
+
       if (input.pressed('secondary')) setLatch(!latch);
       swell += ((input.held('primary') ? 1 : 0.4) - swell) * Math.min(1, dt * 4);
       sound.setSwell(swell);
@@ -468,11 +643,24 @@ function setup(kit: Kit): Game {
       if (target && input.pressed('use')) {
         if (target.kind === 'stop') toggleStop(target.index);
         else if (target.kind === 'valve') toggleValve(target.index);
+        else if (target.kind === 'barrel') useBarrel();
         else { finish(false); return; }
       }
 
+      turnBarrel(dt);
+
+      // How sweet it sounds: the meter, a trickle of resonance, and the best moment for the end screen.
+      const all = soundingMidis();
+      const sweet = harmonyOf(all);
+      harmony += ((sweet === null ? 0 : sweet) - harmony) * Math.min(1, dt * 3);
+      if (sweet !== null && tonalDrawn() > 0) {
+        score += dt * sweet * sweet * Math.min(6, all.length) * 2;
+        const distinct = all.filter((m, i) => all.indexOf(m) === i).length;
+        if (distinct >= 3 && (sweet > sweetest || (sweet === sweetest && distinct > sweetestNotes))) { sweetest = sweet; sweetestNotes = distinct; }
+      }
+
       // Progress: how much of the organ has been found, or how much of the five minutes has passed.
-      const found = 0.45 * (keysFound.size / KEY_COUNT) + 0.25 * (stopsTried.size / STOPS.length) + 0.12 * (valvesTried.size / VALVES.length) + 0.18 * (Math.min(5, chordsFound.length) / 5);
+      const found = 0.4 * (keysFound.size / KEY_COUNT) + 0.2 * (stopsTried.size / STOPS.length) + 0.1 * (valvesTried.size / VALVES.length) + 0.1 * (pistonsTried.size / PISTONS.length) + 0.1 * (Math.min(1, barrel.phrases)) + 0.1 * (Math.min(5, chordsFound.length) / 5);
       progress = Math.max(progress, Math.min(1, length === 'timed' ? time / RECITAL_SECONDS : found));
       const wind = length === 'timed' ? Math.max(0, 1 - time / RECITAL_SECONDS) : 0.75 + 0.25 * sound.level;
       animate(dt, wind);
@@ -480,7 +668,9 @@ function setup(kit: Kit): Game {
       const hud = kit.hud;
       const objective = objectiveText();
       if (objective !== lastObjective) { lastObjective = objective; hud.objective(objective); }
+      hud.meter('harmony', 'Harmony', harmony);
       hud.meter('swell', 'Swell', (swell - 0.4) / 0.6);
+      hud.counter('barrel', 'Barrel', barrelText());
       hud.meter('latch', 'Latch', latch ? latched.length / MAX_LATCHED : null);
       hud.counter('time', length === 'timed' ? 'Wind left' : 'Recital', clockText(length === 'timed' ? Math.max(0, RECITAL_SECONDS - time) : time));
       hud.counter('chords', 'Chords', String(chordsFound.length));
@@ -513,6 +703,10 @@ function setup(kit: Kit): Game {
           stopsDrawn: stopOn.filter((on) => on).length,
           dronesOpen: valveOn.filter((on) => on).length,
           latch: latch ? 1 : 0,
+          pistonsTried: pistonsTried.size,
+          barrelPhrases: barrel.phrases,
+          barrelPins: barrel.pins.length,
+          harmony: Math.round(harmony * 100) / 100,
           swell: Math.round(swell * 100) / 100,
         },
       };
@@ -525,7 +719,7 @@ function setup(kit: Kit): Game {
 export const gameDefinition: GameDefinition = {
   title: 'Walk-in Organ',
   tagline: 'A cathedral pipe organ you play with your feet.',
-  briefing: 'You are inside a pipe organ the size of a cathedral. Every floor key is a note, the knobs on the two pillars change its voice, and the valves under the pipes open drones. Nothing to win: make something that sounds good, then rest the bellows.',
+  briefing: 'You are inside a pipe organ the size of a cathedral. Every floor key is a note, the knobs on the pillars and the studs in the floor change its voice, the valves under the pipes open drones, and the barrel repeats what you play. Nothing to win: make something that sounds good.',
   theme: { accent: '#e8c77a', ink: '#f3ead8', surface: '#120d14' },
   actions: { primary: 'Swell', secondary: 'Latch', jump: 'Jump', dash: 'Run', use: 'Pull' },
   options: [

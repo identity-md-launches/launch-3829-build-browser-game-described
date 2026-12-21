@@ -7,7 +7,7 @@ import type { Kit } from '../platform/kit/types';
 import { BLACK_TOP, KEYS, KEY_TRAVEL, STOPS, VALVES, WHITE_TOP, noteHue } from './notes';
 import { ebony, glow, ivory, knobFace, oak, pipeMetal, plaque } from './textures';
 
-export type TargetKind = 'stop' | 'valve' | 'blower';
+export type TargetKind = 'stop' | 'valve' | 'blower' | 'barrel';
 export interface Interactable { kind: TargetKind; index: number; at: THREE.Vector3; reach: number }
 export interface Obstacle { minX: number; maxX: number; minZ: number; maxZ: number }
 
@@ -339,6 +339,33 @@ export function buildOrgan(kit: Kit, scene: THREE.Scene): Organ {
   scene.add(reservoir);
   obstacles.push({ minX: 4, maxX: 9, minZ: 21.1, maxZ: 25 });
 
+  // ---- the swell box: shutters high above the pipes that open with the swell
+  const SHUTTERS = 9;
+  const swellBox = new THREE.Group();
+  swellBox.position.set(0, 35, CASE_FRONT - 2.2);
+  scene.add(swellBox);
+  const shutterGeometry = new THREE.BoxGeometry(24, 0.62, 0.08).translate(0, -0.31, 0);
+  const shutters: THREE.Mesh[] = [];
+  for (let i = 0; i < SHUTTERS; i += 1) {
+    const shutter = new THREE.Mesh(shutterGeometry, wood);
+    shutter.position.y = 5.6 - i * 0.62;
+    shadow(shutter);
+    swellBox.add(shutter);
+    shutters.push(shutter);
+  }
+  const swellGlowMaterial = new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.75, 0.45), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
+  const swellGlow = new THREE.Mesh(new THREE.PlaneGeometry(23.6, 5.6), swellGlowMaterial);
+  swellGlow.position.set(0, 2.8, -0.4);
+  swellBox.add(swellGlow);
+  const swellBack = new THREE.Mesh(new THREE.PlaneGeometry(24, 5.8), new THREE.MeshStandardMaterial({ color: 0x140c08, roughness: 1 }));
+  swellBack.position.set(0, 2.8, -0.6);
+  swellBox.add(swellBack);
+  for (const [w, h, x, y] of [[25, 0.4, 0, 5.8], [25, 0.4, 0, -0.2], [0.5, 6.4, -12.3, 2.8], [0.5, 6.4, 12.3, 2.8]]) {
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(w, h, 0.5), wood);
+    frame.position.set(x, y, 0);
+    swellBox.add(frame);
+  }
+
   // ---- each frame ------------------------------------------------------------
   const colour = new THREE.Color();
   let starSpin = 0;
@@ -390,6 +417,10 @@ export function buildOrgan(kit: Kit, scene: THREE.Scene): Organ {
       const lit = highlight && highlight.kind === 'valve' && highlight.index === i;
       wheels[i].scale.setScalar(lit ? 1.06 : 1);
     });
+
+    const open = Math.max(0, Math.min(1, (view.swell - 0.4) / 0.6));
+    shutters.forEach((shutter, i) => { shutter.rotation.x = -(0.12 + open * 1.15) * (0.92 + 0.08 * Math.sin(i)); });
+    swellGlowMaterial.opacity = Math.min(1, (0.06 + open * 0.8) * (0.25 + view.level * 0.9) * trem);
 
     const blowerLit = highlight && highlight.kind === 'blower';
     grip.scale.setScalar(blowerLit ? 1.25 : 1);

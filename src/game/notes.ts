@@ -122,3 +122,43 @@ export const VALVES: ValveInfo[] = [
 export function noteHue(midi: number): number {
   return ((midi % 12) * 7 % 12) / 12;
 }
+
+/** How sweet a set of pitches is together, 0 to 1: the mean agreement of every pair of distinct pitches. null for fewer than two. */
+export function harmonyOf(midis: number[]): number | null {
+  const unique: number[] = [];
+  for (const m of midis) if (unique.indexOf(m) < 0) unique.push(m);
+  if (unique.length < 2) return null;
+  let sum = 0;
+  let count = 0;
+  for (let i = 0; i < unique.length; i += 1) {
+    for (let j = i + 1; j < unique.length; j += 1) { sum += agreement(Math.max(unique[i], unique[j]), Math.min(unique[i], unique[j])); count += 1; }
+  }
+  return sum / count;
+}
+
+export interface PistonInfo {
+  name: string;
+  /** What it sets, said when it is stepped on. */
+  hint: string;
+  /** Indexes into STOPS that this piston draws; every other stop is pushed in. */
+  stops: number[];
+  color: string;
+  x: number;
+}
+
+/** The toe pistons: brass studs in the floor just in front of the keys, three each side. Step on one to set a whole registration at once. */
+export const PISTON_Z = 7.7;
+export const PISTON_R = 0.62;
+export const PISTONS: PistonInfo[] = [
+  { name: 'Soft', hint: 'Soft: Flute, Vox Celeste and Tremulant.', stops: [1, 5, 6], color: '#9fd8c8', x: -19 },
+  { name: 'Choir', hint: 'Choir: Principal, Flute and Vox Celeste.', stops: [0, 1, 5], color: '#d79ad8', x: -15 },
+  { name: 'Deep', hint: 'Deep: Bourdon and Principal with the Tremulant.', stops: [2, 0, 6], color: '#8fa3e6', x: -11 },
+  { name: 'Bright', hint: 'Bright: Principal, Flute, Mixture and the Zimbelstern.', stops: [0, 1, 4, 7], color: '#ffd36b', x: 11 },
+  { name: 'Reed', hint: 'Reed: Trumpet over the Bourdon.', stops: [3, 2], color: '#f08a5d', x: 15 },
+  { name: 'Full', hint: 'Full organ: every speaking stop at once.', stops: [0, 1, 2, 3, 4, 5], color: '#e8c77a', x: 19 },
+];
+
+/** The pinned barrel that records a phrase and plays it back round and round. */
+export const BARREL = { x: -14, z: 12.6, length: 3.2, radius: 0.85 };
+/** The longest phrase the barrel holds, in seconds. */
+export const BARREL_SECONDS = 20;

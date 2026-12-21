@@ -8,7 +8,7 @@ drawn on `kit.hud.canvas`.
 
 ## Colour tokens
 
-### Kit theme (`src/game/index.ts:529`)
+### Kit theme (`src/game/index.ts:723`)
 
 | Token | Value | Role |
 | --- | --- | --- |
@@ -31,14 +31,17 @@ drawn on `kit.hud.canvas`.
 Each stop's colour is used for the ring on its knob face, the glow of its rank's pipe mouths and
 the outline of its prompt. Principal `#e8c77a`, Flute `#9fd8c8`, Bourdon `#8fa3e6`, Trumpet
 `#f08a5d`, Mixture `#f3e9ff`, Vox Celeste `#d79ad8`, Tremulant `#c9e07a`, Zimbelstern `#ffd36b`.
-The valves use `#8fa3e6`, `#e8c77a` and `#d79ad8`.
+The valves use `#8fa3e6`, `#e8c77a` and `#d79ad8`. The toe pistons use Soft `#9fd8c8`, Choir
+`#d79ad8`, Deep `#8fa3e6`, Bright `#ffd36b`, Reed `#f08a5d` and Full `#e8c77a`. The barrel's
+prompt outline and plaque are `#ff8a70`. Its lamp is red `rgb(1, 0.2, 0.15)` while recording and
+gold `rgb(1, 0.8, 0.4)` while playing.
 
 ### Scene
 
 - Background `#0d0b10` with exponential fog `#161219` (density 0.011, or 0.014 on low quality).
 - Hemisphere fill `#8c95b8` over `#3b2a1c`.
 - Warm sun `#ffe2b0` through the left-hand windows.
-- Pipe light `#ffd9a0`, which grows with loudness and swell.
+- Pipe light, which grows with loudness and swell, runs from `#8f9cff` when the sounding notes grind to `#ffd9a0` when they agree (`index.ts`, `animate`).
 - Nave light `#ffb36b`.
 - ACES tone mapping at exposure 1.0. Bloom strength 0.45, radius 0.5, threshold 0.95 (off on low quality).
 
@@ -76,9 +79,12 @@ The kit renders sizes from 12 to 15px plus one display size for the title (40px 
 | Ranks | `organ.ts` | 6 wall ranks, each a different pipe shape, that glow in the stop's colour while it is drawn. Each has a name plaque. |
 | Valves | `organ.ts` | 3 iron wheels with gauges under the facade. Opening one turns the wheel, swings the needle and lights a 42m wooden drone pipe. |
 | Zimbelstern | `organ.ts` | A gilded star high on the facade that spins and rings while drawn. |
+| Toe pistons | `console.ts`, `notes.ts` (`PISTONS`) | Six brass studs (0.62m) set in the floor at z 7.7, three each side of the pillars, each with a glowing ring in its colour and a floor plaque. Stepping on one sinks it 0.07m, lights it and sets its registration. |
+| Pinned barrel | `console.ts`, `barrel.ts` | A 3.2m oak drum beside the left pillar with a crank and a lamp. Empty: lamp dark. Listening: lamp pulses red. Recording: the drum creeps round and new pins appear. Playing: the lamp burns gold, the drum turns once per phrase and each pin lights as its note sounds. |
+| Swell shutters | `organ.ts` | Nine oak louvres in a frame high above the facade. They open as Swell is held, with a warm glow behind them that follows loudness. |
 | Blower lever and reservoir | `organ.ts` | The lever ends the recital. The leather reservoir rises and falls with the wind. |
 | Prompt and ribbon | `overlay.ts` | Described above. |
-| Kit HUD | `index.ts` | Objective (the next thing to try). Meters: Swell, plus Latch while the latch holds notes. Counters: Recital or Wind left, Chords and Resonance. Notices for each discovery. |
+| Kit HUD | `index.ts` | Objective (the next thing to try, in order: keys, stops, a valve, a toe piston, a chord with the latch, the barrel, then free play). Meters: Harmony (how sweet the sounding notes are together), Swell, plus Latch while the latch holds notes. Counters: Recital or Wind left, Chords, Resonance, and Barrel ("Listening", "Rec 0:07", "Turn 3") only while the barrel is in use. Notices for each discovery. |
 
 ## Responsive behaviour
 
