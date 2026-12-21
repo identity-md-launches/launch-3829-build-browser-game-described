@@ -1,317 +1,354 @@
-// Lamplight: the template's sample game, and the bar a Toki game is held to.
+// Walk-in Organ: a pipe organ the size of a cathedral that you walk around
+// inside. The floor in front of the pipes is its pedalboard: stand on a key
+// and its pipe speaks until you step off. Stops on the two pillars change the
+// voice, valves under the pipes open drones, the swell box opens while the
+// swell is held, and the latch keeps notes sounding after you walk on, so
+// chords can be built by walking. There is no goal but to make something that
+// sounds good; a recital ends at the blower lever (or after five minutes).
 //
-// A small lamplighter robot rolls through a walled garden at night. Light the
-// six braziers, ring the bell at the centre and hold out while it tolls, then
-// drive off the Hollow that guards the north gate and leave. Shades and
-// stalkers hunt the light the whole way.
+// This file is the rules of a recital. The hall is in hall.ts, the instrument
+// in organ.ts, its voice in sound.ts, the fixed facts in notes.ts.
 //
-// This file is the rules of the run. The garden is in world.ts, the robot in
-// robot.ts, the hunters in wisps.ts, sound in audio.ts, textures in textures.ts.
-//
-// Like every game at launch it has no items: src/game/items.json is an empty
-// list, nothing here asks kit.owns, and there is no resume() and no preview.
-// examples/items shows the same game after an items update.
+// The game has no items: items.json is an empty list and nothing here asks kit.owns.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import type { Game, GameDefinition, InputState, Kit, RunOptions } from '../platform/kit/types';
-import { createSound } from './audio';
-import { clearOverlay, drawOverlay, type Marker } from './overlay';
-import { Particles } from './particles';
-import { buildRobot } from './robot';
-import { Wisps, type WispEvents } from './wisps';
-import { glowTexture } from './textures';
-import { buildWorld, HALF, START } from './world';
+import { buildHall, HALL } from './hall';
+import { chordName } from './harmony';
+import { Motes } from './motes';
+import { BLACK_TOP, BOARD_BACK, BOARD_FRONT, BOARD_LEFT, KEYS, KEY_COUNT, KEY_TRAVEL, STOPS, VALVES, WHITE_TOP, WHITE_W, agreement, keyMidi, type Tuning } from './notes';
+import { buildOrgan, type Interactable } from './organ';
+import { clearOverlay, drawOverlay, type RibbonNote } from './overlay';
+import { createOrganSound } from './sound';
+import { glow } from './textures';
 
-type Stage = 'kindle' | 'bell' | 'toll' | 'hollow' | 'leave' | 'endless';
+const EYE = 1.7;
+const GRAVITY = 24;
+const JUMP = 8.4;
+const WALK = 4.6;
+const RUN = 8.6;
+const RADIUS = 0.35;
+const STEP = 0.9;
+const RECITAL_SECONDS = 300;
+const MAX_LATCHED = 8;
+const START = new THREE.Vector3(0, 0, 16);
 
-const RADIUS = 0.45;
-const SPEED = 5;
-const DASH_SPEED = 17;
-const DASH_TIME = 0.2;
-const DASH_RECHARGE = 3.2;
-const PULSE_COST = 0.5;
-const PULSE_RATE = 0.15;
-const LIGHT_SECONDS = 2;
-const BELL_SECONDS = 2;
-const TOLLS = 6;
-const TOLL_GAP = 7;
-const BURN_SECONDS = 55;
-
-const WHITE = new THREE.Color(0xffffff);
+type Length = 'open' | 'timed';
 
 function setup(kit: Kit): Game {
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(55, 16 / 9, 0.1, 700);
-  kit.renderer.toneMappingExposure = 1.05;
+  const camera = new THREE.PerspectiveCamera(70, 16 / 9, 0.1, 400);
+  camera.rotation.order = 'YXZ';
+  kit.renderer.toneMappingExposure = 1.0;
 
-  const world = buildWorld(kit, scene);
-  const particles = new Particles(kit.quality === 'low' ? 700 : 1800);
-  scene.add(particles.points);
-  const wisps = new Wisps(scene, particles, world.hollowLight, 44);
-  const sound = createSound(kit);
-  const total = world.braziers.length;
+  const hall = buildHall(kit, scene);
+  const organ = buildOrgan(kit, scene);
+  const motes = new Motes(kit.quality === 'low' ? 400 : kit.quality === 'medium' ? 900 : 1500, glow(kit));
+  scene.add(motes.points);
+  const sound = createOrganSound(kit);
 
-  const robot = buildRobot(kit);
-  scene.add(robot.group);
-  world.lanternLight.color.copy(robot.flameColor).lerp(WHITE, 0.4);
+  // ---- the recital's state ---------------------------------------------------
+  let tuning: Tuning = 'pentatonic';
+  let length: Length = 'open';
+  const pitches: number[] = KEYS.map((k) => keyMidi(k.index, tuning));
+  const keyGlow: number[] = KEYS.map(() => 0);
+  const keyDepth: number[] = KEYS.map(() => 0);
+  const stopOn: boolean[] = STOPS.map((_, i) => i === 0);
+  const stopDraw: number[] = STOPS.map((_, i) => (i === 0 ? 1 : 0));
+  const valveOn: boolean[] = VALVES.map(() => false);
+  const valveOpen: number[] = VALVES.map(() => 0);
+  /** Keys sounding now, pressed or latched, with the ribbon bar each one draws. */
+  const sounding = new Map<number, RibbonNote>();
+  const latched: number[] = [];
+  const ribbon: RibbonNote[] = [];
+  const keysFound = new Set<number>();
+  const stopsTried = new Set<number>();
+  const valvesTried = new Set<number>();
+  const chordsFound: string[] = [];
+  let lastChord = '';
 
-  // The pulse: a ring of light that runs out along the ground.
-  const ringMaterial = new THREE.MeshBasicMaterial({ color: 0xffc27a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
-  const ring = new THREE.Mesh(new THREE.RingGeometry(0.93, 1, 96).rotateX(-Math.PI / 2), ringMaterial);
-  ring.position.y = 0.1;
-  ring.visible = false;
-  scene.add(ring);
-  const waveMaterial = new THREE.MeshBasicMaterial({ map: glowTexture(kit), color: 0xffc27a, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false });
-  const wave = new THREE.Mesh(new THREE.CircleGeometry(1, 48).rotateX(-Math.PI / 2), waveMaterial);
-  wave.visible = false;
-  scene.add(wave);
-  let ringAge = 1;
-  let ringReach = 6;
-
-  // ---- the run -------------------------------------------------------------
-  const player = new THREE.Vector3(START.x, 0, START.z);
-  const velocity = new THREE.Vector3();
-  const dashDirection = new THREE.Vector3();
-  const focus = new THREE.Vector3(START.x, 1.5, START.z);
-  const lanternAt = new THREE.Vector3();
-  const scratch = new THREE.Vector3();
-  const viewSize = new THREE.Vector2();
-  let facing = Math.PI;
-  let camYaw = 0;
-  let camPitch = 0.26;
-  let shake = 0;
-
-  let stage: Stage = 'kindle';
-  let endless = false;
-  let pace = 1;
-  let damage = 0.25;
+  const player = new THREE.Vector3();
+  let vx = 0;
+  let vz = 0;
+  let vy = 0;
+  let grounded = true;
+  let eyeY = EYE;
+  let yaw = 0;
+  let pitch = 0;
+  let bob = 0;
+  let stepIn = 0;
+  let currentKey = -1;
+  let latch = false;
+  let swell = 0.4;
+  let flash = 0;
   let time = 0;
   let clock = 0;
   let score = 0;
   let progress = 0;
-  let health = 1;
-  let invulnerable = 0;
-  let hurtFlash = 0;
-  let energy = 1;
-  let flash = 0;
-  const maxDash = 2;
-  let dashCharges = 2;
-  let dashTimer = 0;
-  let dashRefill = 0;
-  const pulseRange = 6;
-  let lit = 0;
-  let channel = 0;
-  let channelTarget = -2; // -2 nothing, -1 the bell, 0 and up a brazier
-  let promptFor = -2;
-  let spawnIn = 5;
-  let tollsDone = 0;
-  let tollIn = 0;
-  let hollowWounds = 0;
+  let notesPlayed = 0;
   let over = false;
-  let started = false;
-  let lastSpeed = 0;
-  let lanternDim = 1;
-  const burn: number[] = world.braziers.map(() => 0);
+  let silentWarned = -99;
+  let target: Interactable | null = null;
+  let idleAngle = 0.6;
+  let lastObjective = '';
 
-  const useWord = (input: InputState): string => (input.device === 'touch' ? 'Hold Light' : input.device === 'gamepad' ? 'Hold X' : 'Hold E');
-  const bestSlot = (): string => (endless ? 'bestEndless' : pace > 1 ? 'bestHard' : 'best');
-
-  const events: WispEvents = {
-    hurt(amount, fromX, fromZ) {
-      if (over || invulnerable > 0) return false;
-      health = Math.max(0, health - amount);
-      invulnerable = 1.2;
-      hurtFlash = 1;
-      channel = 0;
-      const d = Math.hypot(player.x - fromX, player.z - fromZ) || 1;
-      velocity.x += ((player.x - fromX) / d) * 7;
-      velocity.z += ((player.z - fromZ) / d) * 7;
-      if (!kit.reducedMotion) shake = Math.max(shake, 0.35);
-      particles.burst(player.x, 1, player.z, 14, 4, 0.5, 0.35, 2, 0.5, 0.3);
-      return true;
-    },
-    sound(name) { sound.play(name); },
-    shake(amount) { if (!kit.reducedMotion) shake = Math.max(shake, amount); },
-    summon(x, z) {
-      for (let i = 0; i < 2; i += 1) wisps.spawn('shade', x + (Math.random() - 0.5) * 6, z + (Math.random() - 0.5) * 6);
-    },
-    hollowFell() {
-      stage = 'leave';
-      score += Math.round(600 * pace);
-      world.setGate(true);
-      sound.play('gate');
-      sound.play('ignite');
-      kit.hud.say('The Hollow is gone and the gate is opening. Leave the garden.', 6);
-    },
-  };
-
-  const pulseAt = (x: number, z: number, reach: number) => {
-    ring.position.set(x, 0.1, z);
-    ring.visible = true;
-    wave.position.set(x, 0.14, z);
-    wave.visible = true;
-    ringAge = 0;
-    ringReach = reach;
-    particles.burst(x, 1.1, z, 40, reach * 1.6, 0.6, 0.4, robot.flameColor.r * 2, robot.flameColor.g * 2, robot.flameColor.b * 2, 0.5);
-    const hit = wisps.pulse(x, z, reach, events);
-    score += Math.round((hit.shades * 25 + hit.stalkers * 60 + (hit.hollow ? 100 : 0)) * pace);
-    energy = Math.min(1, energy + (hit.shades + hit.stalkers) * 0.06);
-    if (hit.hollow) hollowWounds += 1;
-  };
-
-  const light = (index: number) => {
-    const b = world.braziers[index];
-    b.lit = true;
-    burn[index] = BURN_SECONDS;
-    lit = world.braziers.filter((x) => x.lit).length;
-    health = Math.min(1, health + damage);
-    energy = 1;
-    dashCharges = maxDash;
-    score += Math.round(150 * pace);
-    sound.play('ignite');
-    particles.burst(b.x, 2.2, b.z, 80, 7, 1.6, 0.2, 2.4, 1.1, 0.3, 2.5);
-    wisps.clearNear(b.x, b.z, 9);
-    if (!kit.reducedMotion) flash = Math.max(flash, 0.6);
-    if (endless) { kit.hud.say('Burning again. It will not last.', 3); return; }
-    const left = total - lit;
-    if (left === 0) {
-      stage = 'bell';
-      kit.hud.say('All six burn. Now ring the bell at the centre of the garden.', 6);
-    } else if (lit === 2) {
-      kit.hud.say(`Brazier lit. ${left} to go. Something faster is circling now.`, 5);
-    } else {
-      kit.hud.say(`Brazier lit. ${left} to go.`, 3.5);
-    }
-  };
-
-  const spawn = () => {
-    let interval = 9;
-    let most = 3;
-    let stalkers = 0;
-    if (stage === 'kindle') {
-      interval = 9 - (lit / total) * 5.5;
-      most = 2 + lit;
-      stalkers = lit >= 2 ? 0.2 + lit * 0.08 : 0;
-    } else if (stage === 'bell') { interval = 4; most = 8; stalkers = 0.4; }
-    else if (stage === 'toll') { interval = 1.7; most = 12; stalkers = 0.3; }
-    else if (stage === 'hollow') { interval = 6; most = 5; stalkers = 0.35; }
-    else if (stage === 'endless') { interval = Math.max(1.6, 8 - time / 40); most = Math.min(14, 3 + time / 25); stalkers = Math.min(0.5, time / 200); }
-    else return;
-    spawnIn = interval / pace;
-    if (wisps.alive >= most) return;
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      const a = Math.random() * Math.PI * 2;
-      const r = 22 + Math.random() * 6;
-      const x = Math.max(-HALF + 2, Math.min(HALF - 2, player.x + Math.cos(a) * r));
-      const z = Math.max(-HALF + 2, Math.min(HALF - 2, player.z + Math.sin(a) * r));
-      if (Math.hypot(x - player.x, z - player.z) < 14) continue;
-      wisps.spawn(Math.random() < stalkers ? 'stalker' : 'shade', x, z);
-      return;
-    }
-  };
-
-  const placeCamera = (dt: number, snap: boolean) => {
-    scratch.set(player.x, 1.5, player.z);
-    if (snap) focus.copy(scratch); else focus.lerp(scratch, 1 - Math.exp(-dt * 10));
-    const distance = 7.2;
-    const flat = Math.cos(camPitch) * distance;
-    camera.position.set(focus.x + Math.sin(camYaw) * flat, focus.y + Math.sin(camPitch) * distance, focus.z + Math.cos(camYaw) * flat);
-    const edge = HALF - 0.9;
-    camera.position.x = Math.max(-edge, Math.min(edge, camera.position.x));
-    camera.position.z = Math.min(edge, camera.position.z);
-    if (Math.abs(camera.position.x) > 3.2 || world.gateOpen < 0.5) camera.position.z = Math.max(-edge, camera.position.z);
-    if (shake > 0.001) {
-      camera.position.x += (Math.random() - 0.5) * shake;
-      camera.position.y += (Math.random() - 0.5) * shake;
-      shake *= Math.max(0, 1 - dt * 7);
-    }
-    camera.lookAt(focus.x, focus.y + 1.0, focus.z);
-  };
-
-  const ambient = (dt: number) => {
-    world.braziers.forEach((b) => {
-      if (Math.hypot(b.x - camera.position.x, b.z - camera.position.z) > 60) return;
-      const rate = b.glow > 0.3 ? 16 : 0.7;
-      if (Math.random() < dt * rate) {
-        particles.emit({
-          x: b.x + (Math.random() - 0.5) * 0.8, y: 1.9, z: b.z + (Math.random() - 0.5) * 0.8,
-          vx: (Math.random() - 0.5) * 0.8, vy: 1 + Math.random() * 1.6, vz: (Math.random() - 0.5) * 0.8,
-          life: 1.4 + Math.random() * 1.6, size: 0.09 + Math.random() * 0.05, r: 2.4, g: 0.9 + Math.random() * 0.5, b: 0.2, lift: 0.8, drag: 0.3,
-        });
+  // ---- where the floor is ----------------------------------------------------
+  const ground = { h: 0, key: -1 };
+  const groundAt = (x: number, z: number): typeof ground => {
+    ground.h = 0;
+    ground.key = -1;
+    if (x < BOARD_LEFT || x > -BOARD_LEFT || z < BOARD_BACK || z > BOARD_FRONT) return ground;
+    for (const key of KEYS) {
+      if (key.black && z <= key.front && Math.abs(x - key.x) <= key.width / 2) {
+        ground.h = BLACK_TOP - KEY_TRAVEL * keyDepth[key.index];
+        ground.key = key.index;
+        return ground;
       }
+    }
+    for (const key of KEYS) {
+      if (!key.black && Math.abs(x - key.x) <= WHITE_W / 2) {
+        ground.h = WHITE_TOP - KEY_TRAVEL * keyDepth[key.index];
+        ground.key = key.index;
+        return ground;
+      }
+    }
+    return ground;
+  };
+
+  const blocked = (x: number, z: number): boolean => {
+    if (x < HALL.left || x > HALL.right || z < HALL.back || z > HALL.front) return true;
+    for (const o of organ.obstacles) {
+      if (x > o.minX - RADIUS && x < o.maxX + RADIUS && z > o.minZ - RADIUS && z < o.maxZ + RADIUS) return true;
+    }
+    return groundAt(x, z).h > player.y + STEP;
+  };
+
+  // ---- notes -------------------------------------------------------------------
+  const droneMidis = (): number[] => {
+    const list: number[] = [];
+    VALVES.forEach((v, i) => { if (valveOn[i]) list.push(...v.midi); });
+    return list;
+  };
+  const soundingMidis = (): number[] => {
+    const list = droneMidis();
+    sounding.forEach((_, k) => list.push(pitches[k]));
+    return list;
+  };
+  const tonalDrawn = (): number => STOPS.filter((s, i) => s.tonal && stopOn[i]).length;
+
+  const closeBar = (k: number): void => {
+    const bar = sounding.get(k);
+    if (bar && bar.end < 0) bar.end = time;
+  };
+
+  const release = (k: number): void => {
+    sound.noteOff(k);
+    closeBar(k);
+    sounding.delete(k);
+    const at = latched.indexOf(k);
+    if (at >= 0) latched.splice(at, 1);
+  };
+
+  const checkChord = (): void => {
+    const name = chordName(soundingMidis());
+    if (!name || name === lastChord) { if (!name) lastChord = ''; return; }
+    lastChord = name;
+    if (chordsFound.indexOf(name) >= 0) return;
+    chordsFound.push(name);
+    score += 120;
+    flash = 1;
+    sound.effect('chord');
+    kit.hud.say(`A new chord: ${name}`, 3.5);
+  };
+
+  const pressKey = (k: number, accent: number): void => {
+    const midi = pitches[k];
+    const others = soundingMidis();
+    const mine = sounding.get(k);
+    let sum = 0;
+    let count = 0;
+    for (const m of others) {
+      if (mine && m === midi) continue;
+      sum += agreement(m, midi);
+      count += 1;
+    }
+    const consonance = count ? sum / count : 0.6;
+    const at = latched.indexOf(k);
+    if (at >= 0) latched.splice(at, 1);
+    sound.noteOn(k, midi, accent);
+    closeBar(k);
+    const bar: RibbonNote = { midi, start: time, end: -1 };
+    ribbon.push(bar);
+    if (ribbon.length > 80) ribbon.shift();
+    sounding.set(k, bar);
+    notesPlayed += 1;
+    const voiced = tonalDrawn();
+    if (voiced > 0) score += Math.round((4 + 16 * consonance) * (1 + 0.1 * voiced) * (0.8 + 0.4 * swell));
+    if (!keysFound.has(k)) { keysFound.add(k); score += 15; }
+    if (voiced === 0 && time - silentWarned > 12) {
+      silentWarned = time;
+      kit.hud.say('No stops are drawn, so the pipes are silent. Pull a knob on the pillars.', 4.5);
+    }
+    const key = KEYS[k];
+    motes.puff(player.x, key.top - KEY_TRAVEL, player.z, Math.round(6 + accent * 18), 1 + accent * 2.5);
+    checkChord();
+  };
+
+  const leaveKey = (k: number): void => {
+    if (!latch) { release(k); return; }
+    latched.push(k);
+    while (latched.length > MAX_LATCHED) release(latched[0]);
+  };
+
+  const setLatch = (on: boolean): void => {
+    latch = on;
+    if (!on) for (const k of latched.slice()) release(k);
+    kit.hud.say(on ? 'Latch on: every note holds after you step off. Walk across keys to build a chord.' : 'Latch off: held notes let go.', 3.5);
+  };
+
+  const toggleStop = (i: number): void => {
+    stopOn[i] = !stopOn[i];
+    sound.setStop(i, stopOn[i]);
+    sound.effect(stopOn[i] ? 'stop-out' : 'stop-in');
+    if (stopOn[i] && !stopsTried.has(i)) {
+      stopsTried.add(i);
+      score += 40;
+      kit.hud.say(STOPS[i].hint, 4);
+    }
+  };
+
+  const toggleValve = (i: number): void => {
+    valveOn[i] = !valveOn[i];
+    sound.setValve(i, valveOn[i]);
+    sound.effect('valve');
+    motes.puff(VALVES[i].x, 1.2, HALL.back + 0.4, 30, 3);
+    if (valveOn[i] && !valvesTried.has(i)) { valvesTried.add(i); score += 40; }
+    kit.hud.say(valveOn[i] ? `${VALVES[i].name}: open. It holds under everything you play.` : `${VALVES[i].name}: closed.`, 3.5);
+    checkChord();
+  };
+
+  const clockText = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+
+  const finish = (byTime: boolean): void => {
+    if (over) return;
+    over = true;
+    sound.allOff();
+    VALVES.forEach((_, i) => sound.setValve(i, false));
+    sound.effect('blower');
+    sounding.forEach((_, k) => closeBar(k));
+    sounding.clear();
+    latched.length = 0;
+    currentKey = -1;
+    kit.hud.crosshair(false);
+    const chords = chordsFound.length;
+    kit.end({
+      won: true,
+      title: byTime ? 'The bellows run dry' : 'The bellows rest',
+      reason: chords > 0
+        ? `You walked ${notesPlayed} notes into the stone and found ${chords} chord${chords === 1 ? '' : 's'}, the last a ${chordsFound[chords - 1]}.`
+        : `You walked ${notesPlayed} notes into the stone. Try the latch next time and build a chord.`,
+      results: [
+        { label: 'Recital length', value: clockText(time) },
+        { label: 'Notes played', value: String(notesPlayed) },
+        { label: 'Keys found', value: `${keysFound.size} of ${KEY_COUNT}` },
+        { label: 'Chords found', value: String(chords) },
+        { label: 'Stops tried', value: `${stopsTried.size} of ${STOPS.length}` },
+        { label: 'Drones opened', value: `${valvesTried.size} of ${VALVES.length}` },
+      ],
     });
-    if (Math.random() < dt * 9) {
-      const a = Math.random() * Math.PI * 2;
-      const r = 2 + Math.random() * 12;
-      particles.emit({ x: player.x + Math.cos(a) * r, y: 0.3 + Math.random() * 3, z: player.z + Math.sin(a) * r, vx: 0.3, vy: 0.05, vz: 0.1, life: 4, size: 0.09, r: 0.3, g: 0.36, b: 0.5 });
-    }
-    if (Math.random() < dt * 5) {
-      particles.emit({
-        x: lanternAt.x + (Math.random() - 0.5) * 0.2, y: lanternAt.y, z: lanternAt.z + (Math.random() - 0.5) * 0.2,
-        vx: 0, vy: 0.5, vz: 0, life: 1.2, size: 0.1, r: robot.flameColor.r * 1.6, g: robot.flameColor.g * 1.6, b: robot.flameColor.b * 1.6, lift: 0.4,
-      });
-    }
   };
 
-  /** Everything that moves whether or not a run is being played. */
-  const animate = (dt: number, speed: number, channeling: boolean) => {
-    clock += dt;
-    robot.group.position.set(player.x, 0, player.z);
-    robot.group.rotation.y = facing;
-    robot.update(dt, { time: clock, speed, surge: ((speed - lastSpeed) / Math.max(dt, 0.001)) * 0.05, dashing: dashTimer > 0, channeling, hurt: hurtFlash });
-    lastSpeed = speed;
-    robot.group.updateMatrixWorld(true);
-    robot.lantern.getWorldPosition(lanternAt);
-    // The light sits a little ahead of the lantern, clear of the crook, so nothing next to it burns out white.
-    world.lanternLight.position.set(lanternAt.x + Math.sin(facing) * 0.4, lanternAt.y + 0.12, lanternAt.z + Math.cos(facing) * 0.4);
-    flash = Math.max(0, flash - dt * 2.4);
-    const flicker = 0.92 + Math.sin(clock * 13) * 0.04 + Math.sin(clock * 29) * 0.04;
-    // The lantern gutters when the robot has fallen.
-    const fallen = over && health <= 0;
-    lanternDim += ((fallen ? 0.12 : 1) - lanternDim) * Math.min(1, dt * 3);
-    world.lanternLight.intensity = (58 + flash * 220) * flicker * lanternDim;
-    robot.group.visible = !(invulnerable > 0 && !over && !kit.reducedMotion && Math.floor(clock * 14) % 2 === 0 && dashTimer <= 0);
-    if (ringAge < 1) {
-      ringAge = Math.min(1, ringAge + dt * 2.6);
-      const eased = 1 - Math.pow(1 - ringAge, 3);
-      ring.scale.setScalar(0.4 + eased * (ringReach - 0.4));
-      ringMaterial.opacity = (1 - ringAge) * 0.9;
-      wave.scale.setScalar(0.6 + eased * ringReach * 1.25);
-      waveMaterial.opacity = (1 - ringAge) * (kit.reducedMotion ? 0.15 : 0.3);
-      if (ringAge >= 1) { ring.visible = false; wave.visible = false; }
+  // ---- what the player is facing -------------------------------------------
+  const forward = new THREE.Vector3();
+  const toTarget = new THREE.Vector3();
+  const eye = new THREE.Vector3();
+  const findTarget = (): Interactable | null => {
+    camera.getWorldDirection(forward);
+    eye.copy(camera.position);
+    let best: Interactable | null = null;
+    let bestScore = Infinity;
+    for (const it of organ.interactables) {
+      toTarget.copy(it.at).sub(eye);
+      const d = toTarget.length();
+      if (d > it.reach) continue;
+      const flat = Math.hypot(toTarget.x, toTarget.z);
+      const angle = toTarget.normalize().angleTo(forward);
+      const flatAngle = Math.acos(Math.max(-1, Math.min(1, (toTarget.x * forward.x + toTarget.z * forward.z) / Math.max(0.001, Math.hypot(toTarget.x, toTarget.z) * Math.hypot(forward.x, forward.z)))));
+      const ok = angle < 0.5 || (flat < 2.4 && flatAngle < 0.7);
+      if (!ok) continue;
+      const s = Math.min(angle, flatAngle + 0.15) * 3 + d;
+      if (s < bestScore) { bestScore = s; best = it; }
     }
-    ambient(dt);
-    world.update(dt, clock, focus, camera);
-    kit.renderer.getDrawingBufferSize(viewSize);
-    particles.update(dt, viewSize.y, camera.fov);
-  };
-
-  const nearestFire = (): number => {
-    let best = 0;
-    for (const b of world.braziers) if (b.glow > 0.2) best = Math.max(best, b.glow * Math.max(0, 1 - Math.hypot(b.x - player.x, b.z - player.z) / 26));
     return best;
   };
+  const useWord = (input: InputState): string => (input.device === 'touch' ? 'Pull' : input.device === 'gamepad' ? 'X' : 'E');
+  const promptFor = (it: Interactable, input: InputState): { text: string; color: string } => {
+    const w = useWord(input);
+    if (it.kind === 'stop') {
+      const stop = STOPS[it.index];
+      return { text: `${w}: ${stopOn[it.index] ? 'push in' : 'draw'} ${stop.name}${stop.foot ? ` ${stop.foot}` : ''}`, color: stop.color };
+    }
+    if (it.kind === 'valve') {
+      const v = VALVES[it.index];
+      return { text: `${w}: ${valveOn[it.index] ? 'close' : 'open'} the ${v.call}`, color: v.color };
+    }
+    return { text: `${w}: rest the bellows and end the recital`, color: '#d24b4b' };
+  };
 
-  // ---- drawing, with a soft glow on everything bright ----------------------
+  // ---- the look of everything, every frame -----------------------------------
+  const animate = (dt: number, wind: number): void => {
+    for (let k = 0; k < KEY_COUNT; k += 1) {
+      const pressed = k === currentKey ? 1 : 0;
+      const on = sounding.has(k) ? (pressed ? 1 : 0.55) : 0;
+      keyGlow[k] += (on - keyGlow[k]) * Math.min(1, dt * (on > keyGlow[k] ? 18 : 3));
+      keyDepth[k] += (pressed - keyDepth[k]) * Math.min(1, dt * 14);
+    }
+    for (let i = 0; i < STOPS.length; i += 1) stopDraw[i] += ((stopOn[i] ? 1 : 0) - stopDraw[i]) * Math.min(1, dt * 9);
+    for (let i = 0; i < VALVES.length; i += 1) valveOpen[i] += ((valveOn[i] ? 1 : 0) - valveOpen[i]) * Math.min(1, dt * 2.5);
+    flash = Math.max(0, flash - dt * (kit.reducedMotion ? 3 : 1.2));
+    organ.update(dt, { time: clock, keyGlow, keyDepth, keyMidi: pitches, stopDraw, valveOpen, level: sound.level, swell, flash: kit.reducedMotion ? flash * 0.4 : flash, wind }, target);
+    hall.pipeLight.intensity = 10 + sound.level * 16 * (0.6 + swell * 0.6) + flash * 10;
+    hall.update(clock);
+    kit.renderer.getDrawingBufferSize(viewSize);
+    motes.update(dt, viewSize.y, camera.fov, sound.level);
+    sound.update(dt);
+  };
+  const viewSize = new THREE.Vector2();
+
+  const placeCamera = (): void => {
+    const bobY = kit.reducedMotion ? 0 : Math.sin(bob) * 0.06;
+    camera.position.set(player.x, eyeY + EYE + bobY, player.z);
+    camera.rotation.set(pitch, yaw, 0);
+  };
+
+  // ---- drawing, with a glow on the speaking pipes ---------------------------
   let composer: EffectComposer | null = null;
   const sized = new THREE.Vector2();
   let composedAt = '';
-  const render = (renderer: THREE.WebGLRenderer) => {
+  const render = (renderer: THREE.WebGLRenderer): void => {
     if (kit.quality === 'low') { renderer.render(scene, camera); return; }
     renderer.getDrawingBufferSize(sized);
     if (!composer) {
-      const target = new THREE.WebGLRenderTarget(sized.x, sized.y, { type: THREE.HalfFloatType, samples: kit.quality === 'high' ? 4 : 0 });
-      composer = new EffectComposer(renderer, target);
+      const targetBuffer = new THREE.WebGLRenderTarget(sized.x, sized.y, { type: THREE.HalfFloatType, samples: kit.quality === 'high' ? 4 : 0 });
+      composer = new EffectComposer(renderer, targetBuffer);
       composer.addPass(new RenderPass(scene, camera));
-      composer.addPass(new UnrealBloomPass(new THREE.Vector2(sized.x / 2, sized.y / 2), 0.5, 0.7, 1.0));
+      composer.addPass(new UnrealBloomPass(new THREE.Vector2(sized.x / 2, sized.y / 2), 0.45, 0.5, 0.95));
       composer.addPass(new OutputPass());
     }
-    const key = `${sized.x}x${sized.y}`;
-    if (key !== composedAt) { composedAt = key; composer.setSize(sized.x, sized.y); }
+    const size = `${sized.x}x${sized.y}`;
+    if (size !== composedAt) { composedAt = size; composer.setSize(sized.x, sized.y); }
     composer.render();
+  };
+
+  const objectiveText = (): string => {
+    if (notesPlayed === 0) return 'Walk forward onto the keys: each one is a note';
+    if (stopsTried.size < 2) return 'Pull the knobs on the two pillars to change the voice';
+    if (valvesTried.size === 0) return 'Open a wind valve under the pipes for a drone';
+    if (chordsFound.length === 0) return 'Hold the latch and walk across keys to build a chord';
+    return length === 'timed' ? 'Play until the bellows run dry' : 'Play anything. Rest the bellows at the back to finish';
   };
 
   const game: Game = {
@@ -319,302 +356,181 @@ function setup(kit: Kit): Game {
     camera,
     render,
     start(options: RunOptions) {
-      ringMaterial.color.copy(robot.flameColor);
-      waveMaterial.color.copy(robot.flameColor);
-      endless = options.mode === 'endless';
-      const hard = options.difficulty === 'hard';
-      pace = hard ? 1.2 : 1;
-      damage = hard ? 0.34 : 0.25;
-      stage = endless ? 'endless' : 'kindle';
-      player.set(START.x, 0, START.z);
-      velocity.set(0, 0, 0);
-      facing = Math.PI;
-      camYaw = 0;
-      camPitch = 0.26;
-      time = 0; score = 0; progress = 0; health = 1; invulnerable = 0; hurtFlash = 0; energy = 1; flash = 0;
-      dashCharges = maxDash; dashTimer = 0; dashRefill = 0;
-      lit = 0; channel = 0; channelTarget = -2; promptFor = -2; spawnIn = 5; tollsDone = 0; tollIn = 0; hollowWounds = 0;
+      tuning = options.tuning === 'chromatic' ? 'chromatic' : 'pentatonic';
+      length = options.length === 'timed' ? 'timed' : 'open';
+      sound.allOff();
+      for (let k = 0; k < KEY_COUNT; k += 1) pitches[k] = keyMidi(k, tuning);
+      STOPS.forEach((_, i) => { stopOn[i] = i === 0; sound.setStop(i, stopOn[i]); });
+      VALVES.forEach((_, i) => { valveOn[i] = false; sound.setValve(i, false); });
+      sounding.clear();
+      latched.length = 0;
+      ribbon.length = 0;
+      keysFound.clear();
+      stopsTried.clear();
+      stopsTried.add(0);
+      valvesTried.clear();
+      chordsFound.length = 0;
+      lastChord = '';
+      player.copy(START);
+      vx = 0; vz = 0; vy = 0;
+      grounded = true;
+      eyeY = 0;
+      yaw = 0;
+      pitch = -0.1;
+      currentKey = -1;
+      latch = false;
+      swell = 0.4;
+      flash = 0;
+      time = 0;
+      score = 0;
+      progress = 0;
+      notesPlayed = 0;
       over = false;
-      started = true;
-      burn.fill(0);
-      world.reset();
-      wisps.clearAll();
-      if (!endless) for (const b of world.braziers) wisps.guard(b.x, b.z, hard ? 4 : 3);
-      particles.clear();
-      ring.visible = false;
-      wave.visible = false;
-      sound.channel(0);
-      placeCamera(0, true);
-      const best = Number(kit.store.get(bestSlot())) || 0;
-      kit.hud.say(endless
-        ? 'Braziers burn out in this mode. Keep as many alight as you can.'
-        : `The garden has gone dark. Light the six braziers.${best > 0 ? ` Best so far: ${best}.` : ''}`, 6);
+      silentWarned = -99;
+      target = null;
+      lastObjective = '';
+      kit.hud.crosshair(true);
+      kit.hud.meter('swell', 'Swell', swell);
+      kit.hud.counter('time', length === 'timed' ? 'Wind left' : 'Recital', length === 'timed' ? clockText(RECITAL_SECONDS) : '0:00');
+      kit.hud.counter('chords', 'Chords', '0');
+      kit.hud.counter('score', 'Resonance', '0');
+      kit.hud.say('The keys ahead are the pedalboard. Walk onto one and its pipe sings.', 5);
+      placeCamera();
     },
     update(dt: number, input: InputState) {
+      if (over) return;
       time += dt;
-      invulnerable = Math.max(0, invulnerable - dt);
-      hurtFlash = Math.max(0, hurtFlash - dt * 2.5);
-      energy = Math.min(1, energy + (PULSE_RATE * dt) / (pace > 1 ? 1.15 : 1));
+      clock += dt;
 
       // Look and move.
-      camYaw -= input.look.x;
-      camPitch = Math.max(0.06, Math.min(1.25, camPitch - input.look.y));
-      let wantX = -Math.sin(camYaw) * input.move.y + Math.cos(camYaw) * input.move.x;
-      let wantZ = -Math.cos(camYaw) * input.move.y - Math.sin(camYaw) * input.move.x;
-      const want = Math.hypot(wantX, wantZ);
+      // The first moment of a run ignores look, so the pointer's trip to the Play button does not spin the view.
+      if (time > 0.2) {
+        yaw -= input.look.x;
+        pitch = Math.max(-1.35, Math.min(1.35, pitch + input.look.y));
+      }
+      const speed = input.held('dash') ? RUN : WALK;
+      const fx = -Math.sin(yaw);
+      const fz = -Math.cos(yaw);
+      const tx = (fx * input.move.y + Math.cos(yaw) * input.move.x) * speed;
+      const tz = (fz * input.move.y - Math.sin(yaw) * input.move.x) * speed;
+      const grip = Math.min(1, dt * (grounded ? 12 : 3));
+      vx += (tx - vx) * grip;
+      vz += (tz - vz) * grip;
+      const nx = player.x + vx * dt;
+      if (!blocked(nx, player.z)) player.x = nx; else vx = 0;
+      const nz = player.z + vz * dt;
+      if (!blocked(player.x, nz)) player.z = nz; else vz = 0;
 
-      // What can be lit from here.
-      let target = -2;
-      if (stage === 'kindle' || stage === 'endless') {
-        let nearest = 3.1;
-        for (let i = 0; i < world.braziers.length; i += 1) {
-          const b = world.braziers[i];
-          const d = Math.hypot(b.x - player.x, b.z - player.z);
-          if (!b.lit && d < nearest) { nearest = d; target = i; }
+      let landing = 0;
+      if (grounded && input.pressed('jump')) { vy = JUMP; grounded = false; }
+      vy -= GRAVITY * dt;
+      player.y += vy * dt;
+      const floor = groundAt(player.x, player.z).h;
+      if (player.y <= floor) {
+        if (!grounded) {
+          landing = Math.min(1, Math.max(0.2, -vy / 12));
+          sound.effect('land');
+          if (!kit.reducedMotion) bob = Math.PI;
         }
-      } else if (stage === 'bell' && Math.hypot(player.x, player.z) < 4.6) {
-        target = -1;
-      }
-      if (target !== channelTarget) { channelTarget = target; channel = 0; }
-      if (target !== -2 && target !== promptFor) {
-        kit.hud.say(target === -1 ? `${useWord(input)} to ring the bell` : `${useWord(input)} to light the brazier`, 2.5);
-      }
-      promptFor = target;
-      const need = target === -1 ? BELL_SECONDS : LIGHT_SECONDS;
-      const channeling = target !== -2 && input.held('use');
-      if (channeling) {
-        channel += dt;
-        wantX *= 0.25;
-        wantZ *= 0.25;
-        if (Math.random() < dt * 30) {
-          const tx = target === -1 ? 0 : world.braziers[target].x;
-          const tz = target === -1 ? 0 : world.braziers[target].z;
-          const t = Math.random();
-          particles.emit({ x: lanternAt.x + (tx - lanternAt.x) * t, y: lanternAt.y + (2 - lanternAt.y) * t, z: lanternAt.z + (tz - lanternAt.z) * t, vx: 0, vy: 0.8, vz: 0, life: 0.5, size: 0.14, r: 2, g: 1.2, b: 0.5 });
-        }
-        if (channel >= need) {
-          channel = 0;
-          if (target === -1) {
-            stage = 'toll';
-            tollsDone = 0;
-            tollIn = 0;
-            score += Math.round(200 * pace);
-            kit.hud.say('The bell is waking. Stay close to it until the sixth toll.', 6);
-          } else {
-            light(target);
-          }
-        }
+        player.y = floor;
+        vy = 0;
+        grounded = true;
+      } else if (grounded && player.y - floor < 0.5 && vy <= 0) {
+        player.y = floor;
+        vy = 0;
       } else {
-        channel = Math.max(0, channel - dt * 2);
+        grounded = false;
       }
-      sound.channel(channeling ? channel / need + 0.01 : 0);
-
-      // Dash.
-      if (dashCharges < maxDash) {
-        dashRefill += dt;
-        if (dashRefill >= DASH_RECHARGE) { dashRefill = 0; dashCharges += 1; sound.play('ready'); }
-      } else {
-        dashRefill = 0;
-      }
-      if (input.pressed('dash') && dashCharges > 0 && dashTimer <= 0) {
-        dashCharges -= 1;
-        dashTimer = DASH_TIME;
-        if (want > 0.2) dashDirection.set(wantX / want, 0, wantZ / want); else dashDirection.set(Math.sin(facing), 0, Math.cos(facing));
-        invulnerable = Math.max(invulnerable, 0.38);
-        channel = 0;
-        sound.play('dash');
-      }
-      if (dashTimer > 0) {
-        dashTimer -= dt;
-        velocity.copy(dashDirection).multiplyScalar(DASH_SPEED);
-        for (let i = 0; i < 3; i += 1) {
-          particles.emit({ x: player.x + (Math.random() - 0.5) * 0.5, y: 0.4 + Math.random() * 1.1, z: player.z + (Math.random() - 0.5) * 0.5, vx: 0, vy: 0.2, vz: 0, life: 0.45, size: 0.3, r: robot.flameColor.r, g: robot.flameColor.g, b: robot.flameColor.b });
-        }
-      } else {
-        const ease = Math.min(1, dt * 12);
-        velocity.x += (wantX * SPEED - velocity.x) * ease;
-        velocity.z += (wantZ * SPEED - velocity.z) * ease;
-      }
-      player.x += velocity.x * dt;
-      player.z += velocity.z * dt;
-      world.resolve(player, RADIUS);
-      const speed = Math.hypot(velocity.x, velocity.z);
-      if (speed > 0.4) {
-        let turn = Math.atan2(velocity.x, velocity.z) - facing;
-        while (turn > Math.PI) turn -= Math.PI * 2;
-        while (turn < -Math.PI) turn += Math.PI * 2;
-        facing += turn * Math.min(1, dt * 12);
+      eyeY += (player.y - eyeY) * Math.min(1, dt * 14);
+      const moving = Math.hypot(vx, vz);
+      if (grounded && moving > 0.5) {
+        bob += dt * moving * 1.9;
+        stepIn -= dt * moving;
+        if (stepIn <= 0) { stepIn = 2.1; sound.effect(groundAt(player.x, player.z).key >= 0 ? 'step-key' : 'step-stone'); }
       }
 
-      // Pulse.
-      if (input.pressed('primary')) {
-        if (energy >= PULSE_COST) {
-          energy -= PULSE_COST;
-          flash = kit.reducedMotion ? 0.25 : 1;
-          sound.play('pulse');
-          pulseAt(player.x, player.z, pulseRange);
-        } else {
-          sound.play('empty');
-        }
+      // The key underfoot.
+      const under = grounded ? groundAt(player.x, player.z).key : -1;
+      if (under !== currentKey) {
+        if (currentKey >= 0) leaveKey(currentKey);
+        if (under >= 0) pressKey(under, landing > 0 ? landing : input.held('dash') ? 0.35 : 0.12);
+        currentKey = under;
+      } else if (under >= 0 && landing > 0) {
+        pressKey(under, landing);
       }
 
-      // The stages of the run.
-      if (stage === 'toll') {
-        tollIn -= dt;
-        if (tollIn <= 0) {
-          tollsDone += 1;
-          tollIn = TOLL_GAP;
-          world.toll();
-          sound.play('bell');
-          pulseAt(0, 0, 11);
-          events.shake(0.15);
-          if (tollsDone >= TOLLS) {
-            stage = 'hollow';
-            wisps.summonHollow(0, -HALF + 8, pace > 1 ? 8 : 6);
-            hollowWounds = 0;
-            sound.play('rumble');
-            kit.hud.say('The Hollow has come to the north gate. Pulse it when it is close, and dash clear of its ring.', 7);
-          }
-        }
-      } else if (stage === 'leave') {
-        if (player.z < -HALF - 1.3) {
-          score += Math.round((400 + Math.max(0, 420 - time) * 2 + health * 200) * pace);
-          progress = 1;
-          over = true;
-          sound.play('win');
-          kit.store.set(bestSlot(), Math.max(Math.floor(score), Number(kit.store.get(bestSlot())) || 0));
-          kit.end({
-            won: true,
-            title: 'The garden is lit',
-            reason: 'Six braziers burning, the bell rung, the Hollow broken, and you walked out by the north gate.',
-            results: [{ label: 'Time', value: `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}` }, { label: 'Braziers lit', value: `${lit} of 6` }, { label: 'Tolls outlasted', value: String(tollsDone) }],
-          });
-          return;
-        }
-      } else if (stage === 'endless') {
-        for (let i = 0; i < world.braziers.length; i += 1) {
-          const b = world.braziers[i];
-          if (!b.lit) continue;
-          burn[i] -= dt;
-          if (burn[i] <= 0) { b.lit = false; lit = world.braziers.filter((x) => x.lit).length; kit.hud.say('A brazier has burned out.', 3); }
-        }
-        score += lit * dt * 12 * pace;
+      if (input.pressed('secondary')) setLatch(!latch);
+      swell += ((input.held('primary') ? 1 : 0.4) - swell) * Math.min(1, dt * 4);
+      sound.setSwell(swell);
+
+      placeCamera();
+      target = findTarget();
+      if (target && input.pressed('use')) {
+        if (target.kind === 'stop') toggleStop(target.index);
+        else if (target.kind === 'valve') toggleValve(target.index);
+        else { finish(false); return; }
       }
-      spawnIn -= dt;
-      if (spawnIn <= 0) spawn();
-      wisps.update(dt, clock, player.x, player.z, pace, damage, events);
 
-      // Progress never goes down.
-      let now = 0;
-      if (endless) now = 1 - Math.exp(-time / 240);
-      else if (stage === 'kindle') now = (lit / total) * 0.6;
-      else if (stage === 'bell') now = 0.6;
-      else if (stage === 'toll') now = 0.62 + (tollsDone / TOLLS) * 0.13;
-      else if (stage === 'hollow') now = 0.75 + Math.min(1, hollowWounds / Math.max(1, wisps.hollow.maxHp)) * 0.15;
-      else now = 0.9 + Math.min(0.09, (Math.max(0, -player.z - 20) / (HALF - 20)) * 0.09);
-      progress = Math.max(progress, now);
-
-      placeCamera(dt, false);
-      animate(dt, Math.min(1, speed / SPEED), channeling);
-
-      // Sound and the HUD.
-      let danger = 0;
-      if (wisps.hollow.active && !wisps.hollow.dying) danger = Math.max(0, 1 - Math.hypot(wisps.hollow.x - player.x, wisps.hollow.z - player.z) / 18);
-      sound.update(dt, { warmth: world.warmth, speed: Math.min(1, speed / SPEED), fire: nearestFire(), danger });
+      // Progress: how much of the organ has been found, or how much of the five minutes has passed.
+      const found = 0.45 * (keysFound.size / KEY_COUNT) + 0.25 * (stopsTried.size / STOPS.length) + 0.12 * (valvesTried.size / VALVES.length) + 0.18 * (Math.min(5, chordsFound.length) / 5);
+      progress = Math.max(progress, Math.min(1, length === 'timed' ? time / RECITAL_SECONDS : found));
+      const wind = length === 'timed' ? Math.max(0, 1 - time / RECITAL_SECONDS) : 0.75 + 0.25 * sound.level;
+      animate(dt, wind);
 
       const hud = kit.hud;
-      if (stage === 'kindle') hud.objective(`Light the braziers: ${lit} of ${total}`);
-      else if (stage === 'bell') hud.objective('Ring the bell at the centre of the garden');
-      else if (stage === 'toll') hud.objective(`Stay by the bell: toll ${tollsDone} of ${TOLLS}`);
-      else if (stage === 'hollow') hud.objective('Drive off the Hollow at the north gate');
-      else if (stage === 'leave') hud.objective('Leave through the north gate');
-      else hud.objective(`Keep the braziers burning: ${lit} alight`);
-      hud.meter('health', 'Casing', health);
-      hud.meter('pulse', 'Pulse', energy);
-      hud.meter('hollow', 'The Hollow', wisps.hollow.active && !wisps.hollow.dying ? wisps.hollow.hp / wisps.hollow.maxHp : null);
-      hud.counter('dash', 'Dash', String(dashCharges));
-      hud.counter('lit', 'Braziers', `${lit} / ${total}`);
-      hud.counter('score', 'Score', String(Math.floor(score)));
+      const objective = objectiveText();
+      if (objective !== lastObjective) { lastObjective = objective; hud.objective(objective); }
+      hud.meter('swell', 'Swell', (swell - 0.4) / 0.6);
+      hud.meter('latch', 'Latch', latch ? latched.length / MAX_LATCHED : null);
+      hud.counter('time', length === 'timed' ? 'Wind left' : 'Recital', clockText(length === 'timed' ? Math.max(0, RECITAL_SECONDS - time) : time));
+      hud.counter('chords', 'Chords', String(chordsFound.length));
+      hud.counter('score', 'Resonance', String(Math.floor(score)));
+      const prompt = target ? promptFor(target, input) : null;
+      drawOverlay(hud.canvas, hud.layout(), { prompt: prompt ? prompt.text : null, promptColor: prompt ? prompt.color : '#ffffff', notes: ribbon, now: time });
 
-      const markers: Marker[] = [];
-      if (stage === 'kindle' || stage === 'endless') {
-        for (const b of world.braziers) if (!b.lit) markers.push({ x: b.x, y: 3.2, z: b.z, color: 'rgba(255, 176, 87, 0.95)' });
-      } else if (stage === 'bell' || stage === 'toll') {
-        markers.push({ x: 0, y: 7.6, z: 0, color: 'rgba(255, 224, 150, 0.95)', urgent: stage === 'bell' });
-      } else if (stage === 'hollow') {
-        markers.push({ x: wisps.hollow.x, y: 7.5, z: wisps.hollow.z, color: 'rgba(190, 150, 255, 0.95)', urgent: true });
-      } else {
-        markers.push({ x: 0, y: 5, z: -HALF - 1, color: 'rgba(170, 205, 255, 0.95)', urgent: true });
-      }
-      let ringAt: { x: number; y: number; z: number; progress: number } | null = null;
-      if (target !== -2 && channel > 0) {
-        ringAt = target === -1
-          ? { x: 0, y: 4, z: 0, progress: channel / BELL_SECONDS }
-          : { x: world.braziers[target].x, y: 3.2, z: world.braziers[target].z, progress: channel / LIGHT_SECONDS };
-      }
-      drawOverlay(hud.canvas, hud.layout(), { camera, markers, playerX: player.x, playerZ: player.z, health, hurt: hurtFlash, channel: ringAt, reducedMotion: kit.reducedMotion, time: clock });
-
-      if (health <= 0 && !over) {
-        over = true;
-        sound.play('lose');
-        sound.channel(0);
-        particles.burst(player.x, 1, player.z, 50, 5, 1.2, 0.4, 2, 0.7, 0.3, 1);
-        kit.store.set(bestSlot(), Math.max(Math.floor(score), Number(kit.store.get(bestSlot())) || 0));
-        const where: Record<Stage, string> = {
-          kindle: 'Your casing failed before every brazier was lit.',
-          bell: 'Your casing failed on the way to the bell.',
-          toll: 'Your casing failed while the bell was still tolling.',
-          hollow: 'The Hollow put your lantern out.',
-          leave: 'Your casing failed within sight of the gate.',
-          endless: 'The night ran longer than your lantern.',
-        };
-        kit.end({
-          won: false,
-          title: 'The dark closed in',
-          reason: where[stage],
-          results: endless
-            ? [{ label: 'Time held', value: `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}` }, { label: 'Braziers lit', value: String(lit) }]
-            : [{ label: 'Time', value: `${Math.floor(time / 60)}:${String(Math.floor(time % 60)).padStart(2, '0')}` }, { label: 'Braziers lit', value: `${lit} of 6` }, { label: 'Tolls outlasted', value: String(tollsDone) }],
-        });
-      }
+      if (length === 'timed' && time >= RECITAL_SECONDS) finish(true);
     },
     idle(dt: number) {
-      // Title and end screens: the garden stays alive and the camera circles.
-      // No circling after a win: the robot is in the gateway and the camera would pass through its walls.
-      if (!(over && progress >= 1)) camYaw += dt * (started ? 0.12 : 0.07);
-      hurtFlash = Math.max(0, hurtFlash - dt * 2.5);
-      velocity.set(0, 0, 0);
-      dashTimer = 0;
-      placeCamera(dt, false);
-      animate(dt, 0, false);
-      wisps.hover(clock);
-      sound.update(dt, { warmth: world.warmth, speed: 0, fire: nearestFire(), danger: 0 });
-      sound.channel(0);
+      // Title and end screens: the camera drifts round the hall while the keys breathe.
+      clock += dt;
+      idleAngle += dt * 0.05;
+      camera.position.set(Math.sin(idleAngle) * 15, 6 + Math.sin(idleAngle * 0.7) * 1.5, 9 + Math.cos(idleAngle) * 8);
+      camera.lookAt(0, 12, -11);
+      target = null;
+      if (!over) for (let k = 0; k < KEY_COUNT; k += 1) keyGlow[k] = Math.max(keyGlow[k] - dt, 0.25 + 0.25 * Math.sin(clock * 1.3 - k * 0.45));
+      animate(dt, 0.6);
       clearOverlay(kit.hud.canvas);
     },
     snapshot() {
       return {
         score: Math.max(0, Math.floor(score)),
         progress,
-        health,
-        stats: { dashCharges: maxDash, pulseRange, hitsToFall: Math.round(1 / damage), moveSpeed: SPEED },
+        health: 1,
+        stats: {
+          notesPlayed,
+          keysFound: keysFound.size,
+          chordsFound: chordsFound.length,
+          stopsDrawn: stopOn.filter((on) => on).length,
+          dronesOpen: valveOn.filter((on) => on).length,
+          latch: latch ? 1 : 0,
+          swell: Math.round(swell * 100) / 100,
+        },
       };
     },
   };
-  camYaw = 0.5;
-  placeCamera(0, true);
+  placeCamera();
   return game;
 }
 
 export const gameDefinition: GameDefinition = {
-  title: 'Lamplight',
-  tagline: 'Light the garden. Wake the bell. Leave by the gate.',
-  briefing: 'The old garden has gone dark, and something lives in the dark. Roll between the six braziers and light each one, ring the bell at the centre, then drive off what guards the north gate.',
-  theme: { accent: '#ffb057', ink: '#f3ead8', surface: '#0a0f1a' },
-  actions: { primary: 'Pulse', dash: 'Dash', use: 'Light' },
+  title: 'Walk-in Organ',
+  tagline: 'A cathedral pipe organ you play with your feet.',
+  briefing: 'You are inside a pipe organ the size of a cathedral. Every floor key is a note, the knobs on the two pillars change its voice, and the valves under the pipes open drones. Nothing to win: make something that sounds good, then rest the bellows.',
+  theme: { accent: '#e8c77a', ink: '#f3ead8', surface: '#120d14' },
+  actions: { primary: 'Swell', secondary: 'Latch', jump: 'Jump', dash: 'Run', use: 'Pull' },
   options: [
-    { id: 'difficulty', label: 'Difficulty', choices: [{ id: 'standard', label: 'Standard' }, { id: 'hard', label: 'Hard' }] },
-    { id: 'mode', label: 'Mode', choices: [{ id: 'vigil', label: 'Vigil' }, { id: 'endless', label: 'Endless night' }] },
+    { id: 'tuning', label: 'Tuning', choices: [{ id: 'pentatonic', label: 'Five notes' }, { id: 'chromatic', label: 'All twelve' }] },
+    { id: 'length', label: 'Recital', choices: [{ id: 'open', label: 'Open' }, { id: 'timed', label: 'Five minutes' }] },
   ],
   setup,
 };
